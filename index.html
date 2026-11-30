@@ -5,6 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DA Booking Information</title>
+
   <style>
     body {
       font-family: Arial, sans-serif;
@@ -13,7 +14,12 @@
       margin: 0;
       padding: 16px;
     }
-    h2 { color: #183b63; font-size: 20px; }
+
+    h2 {
+      color: #183b63;
+      font-size: 20px;
+    }
+
     .card {
       background: white;
       padding: 16px;
@@ -21,71 +27,110 @@
       border-radius: 10px;
       margin-top: 12px;
     }
+
     .label {
       color: #66758a;
       font-size: 12px;
       font-weight: bold;
     }
+
     .reference {
       font-size: 22px;
       font-weight: bold;
       margin: 8px 0;
       overflow-wrap: anywhere;
     }
+
     .status {
       font-size: 13px;
       margin-top: 10px;
       color: #66758a;
     }
-    .success { color: #18834b; }
-    .error { color: #b42318; }
+
+    .success {
+      color: #18834b;
+    }
+
+    .error {
+      color: #b42318;
+    }
+
     .service-title {
       font-weight: bold;
       color: #183b63;
       margin-bottom: 10px;
     }
+
     .detail {
       font-size: 13px;
       margin: 6px 0;
       overflow-wrap: anywhere;
     }
-    .detail strong { color: #66758a; }
+
+    .detail strong {
+      color: #66758a;
+    }
+
+    .search-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
     input {
       padding: 10px;
       border: 1px solid #ccc;
       border-radius: 6px;
-      width: 58%;
+      flex: 1;
+      min-width: 0;
+      text-transform: uppercase;
     }
+
     button {
-      padding: 10px;
+      padding: 10px 14px;
       border: none;
       border-radius: 6px;
       background: #183b63;
       color: white;
       cursor: pointer;
     }
+
+    button:hover {
+      background: #245482;
+    }
   </style>
 </head>
+
 <body>
 
   <h2>DA Booking Information</h2>
 
   <div class="card">
     <div class="label">MYL BOOKING REFERENCE</div>
-    <div class="reference" id="bookingRef">Waiting...</div>
+
+    <div class="reference" id="bookingRef">
+      Waiting...
+    </div>
+
     <div class="status" id="status">
       Waiting for booking reference...
     </div>
   </div>
 
   <div class="card">
-    <div class="label">TEST BOOKING LOOKUP</div>
-    <p>
-      <input id="manualRef"
-        value="MYL900001"
-        placeholder="Enter MYL reference">
-      <button id="searchButton">Search</button>
-    </p>
+    <div class="label">MANUAL BOOKING LOOKUP</div>
+
+    <div class="search-row">
+      <input
+        id="manualRef"
+        placeholder="Enter MYL reference"
+        autocomplete="off"
+        spellcheck="false">
+
+      <button id="searchButton">
+        Search
+      </button>
+    </div>
   </div>
 
   <div id="services">
@@ -96,27 +141,64 @@
   </div>
 
   <script>
+
+    // ==========================================
+    // CONFIGURATION
+    // ==========================================
+
     const CHATLYN_ORIGIN = "https://web.chatlyn.com";
 
-    // Fictional-data prototype endpoint only
+    // Existing fictional-data endpoint.
+    // Switch to the live endpoint after
+    // server-side access control is implemented.
+
     const API_URL =
       "https://script.google.com/macros/s/" +
       "AKfycbzF_Vt9yOg0EtJZgNxAy24p_MxuyOTgv7pfpco4nMfDzd8VzezgrkxO4FcC_WVrGykd0Q/exec";
 
-    const bookingRefEl = document.getElementById("bookingRef");
-    const statusEl = document.getElementById("status");
-    const servicesEl = document.getElementById("services");
-    const manualRefEl = document.getElementById("manualRef");
+
+    // ==========================================
+    // PAGE ELEMENTS
+    // ==========================================
+
+    const bookingRefEl =
+      document.getElementById("bookingRef");
+
+    const statusEl =
+      document.getElementById("status");
+
+    const servicesEl =
+      document.getElementById("services");
+
+    const manualRefEl =
+      document.getElementById("manualRef");
 
     let requestNumber = 0;
 
+
+    // ==========================================
+    // STATUS MESSAGE
+    // ==========================================
+
     function setStatus(message, type = "") {
+
       statusEl.textContent = message;
       statusEl.className = "status " + type;
+
     }
 
+
+    // ==========================================
+    // SERVICE DETAIL
+    // ==========================================
+
     function addDetail(card, label, value) {
-      if (!value) return;
+
+      if (
+        value === null ||
+        value === undefined ||
+        String(value).trim() === ""
+      ) return;
 
       const div = document.createElement("div");
       div.className = "detail";
@@ -125,36 +207,63 @@
       strong.textContent = label + ": ";
 
       div.appendChild(strong);
-      div.appendChild(document.createTextNode(value));
+
+      div.appendChild(
+        document.createTextNode(String(value))
+      );
+
       card.appendChild(div);
+
     }
 
+
+    // ==========================================
+    // DISPLAY BOOKING SERVICES
+    // ==========================================
+
     function showServices(data) {
+
       servicesEl.replaceChildren();
 
-      if (!data.success || !data.services.length) {
+      if (
+        !data ||
+        !data.success ||
+        !Array.isArray(data.services) ||
+        !data.services.length
+      ) {
+
         const card = document.createElement("div");
         card.className = "card";
-        card.textContent = "No matching booking services found.";
+
+        card.textContent =
+          "No matching booking services found.";
+
         servicesEl.appendChild(card);
+
         setStatus("No matching services found.");
+
         return;
+
       }
 
       setStatus(
-        data.count + " booking service(s) found.",
+        data.services.length +
+        " booking service(s) found.",
         "success"
       );
 
       data.services.forEach(service => {
+
         const card = document.createElement("div");
         card.className = "card";
 
         const title = document.createElement("div");
         title.className = "service-title";
+
         title.textContent =
           (service.serviceCategory || "Service") +
-          " — " + (service.serviceName || "");
+          " — " +
+          (service.serviceName || "");
 
         card.appendChild(title);
 
@@ -169,83 +278,171 @@
         addDetail(card, "Status", service.reviewStatus);
 
         servicesEl.appendChild(card);
+
       });
+
     }
 
+
+    // ==========================================
+    // BOOKING LOOKUP
+    // ==========================================
+
     function lookupBooking(ref) {
-      const reference = String(ref || "").trim().toUpperCase();
+
+      const reference =
+        String(ref || "").trim().toUpperCase();
+
+      const currentRequest = ++requestNumber;
+
+      servicesEl.replaceChildren();
 
       if (!reference) {
-        setStatus("Enter a booking reference.", "error");
+
+        bookingRefEl.textContent = "Not assigned";
+
+        setStatus(
+          "Enter a booking reference.",
+          "error"
+        );
+
         return;
+
+      }
+
+      if (!/^MYL[0-9]+$/.test(reference)) {
+
+        bookingRefEl.textContent = reference;
+
+        setStatus(
+          "Please enter a valid MYL booking reference.",
+          "error"
+        );
+
+        return;
+
       }
 
       bookingRefEl.textContent = reference;
+      manualRefEl.value = reference;
+
       setStatus("Loading booking services...");
-      servicesEl.replaceChildren();
 
-      const currentRequest = ++requestNumber;
-      const callbackName = "bookingCallback_" + currentRequest;
+      const callbackName =
+        "bookingCallback_" + currentRequest;
 
-      const script = document.createElement("script");
+      const script =
+        document.createElement("script");
 
       const timeout = setTimeout(() => {
+
         cleanup();
+
         if (currentRequest === requestNumber) {
-          setStatus("Booking lookup timed out.", "error");
+
+          setStatus(
+            "Booking lookup timed out.",
+            "error"
+          );
+
         }
-      }, 15000);
+
+      }, 20000);
+
 
       function cleanup() {
+
         clearTimeout(timeout);
         script.remove();
         delete window[callbackName];
+
       }
 
+
       window[callbackName] = function(data) {
+
         cleanup();
 
-        if (currentRequest !== requestNumber) return;
+        if (currentRequest !== requestNumber) {
+          return;
+        }
 
         showServices(data);
+
       };
 
+
       script.onerror = function() {
+
         cleanup();
 
         if (currentRequest === requestNumber) {
-          setStatus("Unable to load booking data.", "error");
+
+          setStatus(
+            "Unable to load booking data.",
+            "error"
+          );
+
         }
+
       };
+
 
       script.src =
         API_URL +
-        "?bookingRef=" + encodeURIComponent(reference) +
-        "&callback=" + encodeURIComponent(callbackName);
+        "?bookingRef=" +
+        encodeURIComponent(reference) +
+        "&callback=" +
+        encodeURIComponent(callbackName);
 
       document.body.appendChild(script);
+
     }
+
+
+    // ==========================================
+    // MANUAL BOOKING SEARCH
+    // ==========================================
 
     document.getElementById("searchButton")
       .addEventListener("click", () => {
+
         lookupBooking(manualRefEl.value);
+
       });
 
+
     manualRefEl.addEventListener("keydown", event => {
+
       if (event.key === "Enter") {
+
         lookupBooking(manualRefEl.value);
+
       }
+
     });
 
-    // Receive booking reference from Chatlyn
+
+    // ==========================================
+    // RECEIVE BOOKING REFERENCE FROM CHATLYN
+    // ==========================================
+
     window.addEventListener("message", function(event) {
+
       if (event.origin !== CHATLYN_ORIGIN) return;
+
       if (event.source !== window.parent) return;
 
       const message = event.data;
 
-      if (!message || message.source !== "chatlyn") return;
-      if (message.event !== "context" || message.version !== 1) return;
+      if (!message || message.source !== "chatlyn") {
+        return;
+      }
+
+      if (
+        message.event !== "context" ||
+        message.version !== 1
+      ) return;
 
       const attributes =
         message.data?.contact?.customAttributes || {};
@@ -255,25 +452,54 @@
         attributes.booking_ref;
 
       if (typeof myl === "string" && myl.trim()) {
+
         manualRefEl.value = myl.trim();
+
         lookupBooking(myl);
+
       } else {
+
         ++requestNumber;
+
         bookingRefEl.textContent = "Not assigned";
+
+        manualRefEl.value = "";
+
         servicesEl.replaceChildren();
-        setStatus("No MYL reference found for this contact.");
+
+        setStatus(
+          "No MYL reference found for this contact."
+        );
+
       }
+
     });
 
+
+    // ==========================================
+    // INITIALISE CHATLYN CONNECTION
+    // ==========================================
+
     if (window.parent !== window) {
+
       window.parent.postMessage({
+
         source: "chatlyn-app",
         event: "ready"
+
       }, CHATLYN_ORIGIN);
+
     } else {
-      bookingRefEl.textContent = "Manual test mode";
-      setStatus("Enter an MYL reference to test.");
+
+      bookingRefEl.textContent = "Manual lookup";
+
+      setStatus(
+        "Enter an MYL booking reference."
+      );
+
     }
+
   </script>
+
 </body>
 </html>
