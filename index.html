@@ -59,7 +59,7 @@ const $=id=>document.getElementById(id);const demo=[{serviceCategory:'Arrival',s
       }
 
       if (
-        ["appkey", "contextappkey"].includes(field) &&
+        ["appkey", "contextappkey", "key"].includes(field) &&
         typeof obj[name] === "string" &&
         obj[name].length > 0
       ) {
