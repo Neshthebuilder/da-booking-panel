@@ -16,4 +16,102 @@ Passengers: [Pax Count]
 
 Kindly confirm your availability for this service.</div><button class="full">Confirm service</button></div><button class="full">Schedule reminder</button><h2>Scheduled operational messages</h2><div class="card"><p>No operational messages scheduled</p><div class="pair"><button>Reschedule</button><button>Cancel</button></div></div></fieldset></section></main><footer>DA Operations Concierge · v0.2 · Design preview</footer><script>
 const $=id=>document.getElementById(id);const demo=[{serviceCategory:'Arrival',serviceName:'Airport Arrival Transfer',serviceDate:'9 Dec 2026',iso:'2026-12-09',pickupTime:'14:30',pickupLocation:'Penang International Airport',dropoffLocation:'Hotel Jen Penang',flightNumber:'MH1140',adults:2},{serviceCategory:'Tour',serviceName:'George Town Heritage Tour',serviceDate:'10 Dec 2026',iso:'2026-12-10',pickupTime:'09:30',pickupLocation:'Hotel Lobby',dropoffLocation:'Hotel Jen Penang',adults:2},{serviceCategory:'Departure',serviceName:'Airport Departure Transfer',serviceDate:'12 Dec 2026',iso:'2026-12-12',pickupTime:'11:00',pickupLocation:'Hotel Jen Penang',dropoffLocation:'Penang International Airport',flightNumber:'MH1143',adults:2}];let activeServices=[];function tab(id){document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===id)));document.querySelectorAll('main section').forEach(s=>s.hidden=s.id!==id)}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));function el(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}function addDetail(card,label,value){if(value==null||String(value).trim()==='')return;const d=el('div','','detail');d.append(el('strong',label+': '),document.createTextNode(String(value)));card.append(d)}function showServices(data){activeServices=data.success&&Array.isArray(data.services)?data.services:[];$('services').replaceChildren(el('h2','Upcoming services'));$('serviceSelect').replaceChildren();activeServices.forEach((s,i)=>{const d=el('details','');d.open=i===1;const sum=el('summary',s.serviceName);sum.append(el('small',s.serviceCategory+' · '+s.serviceDate+' · Pick-up '+s.pickupTime));d.append(sum);[['Date','serviceDate'],['Pickup','pickupTime'],['From','pickupLocation'],['To','dropoffLocation'],['Flight','flightNumber'],['Flight Time','flightTime'],['Type','serviceType'],['Adults','adults'],['Status','reviewStatus']].forEach(([l,k])=>addDetail(d,l,s[k]));const b=el('button','Schedule reminder','full');b.onclick=()=>{$('serviceSelect').value=String(i);preset(-1,'18:00');renderPreview();tab('messages')};const a=el('button','Amend service','full secondary');a.disabled=true;d.append(b,a);$('services').append(d);const o=el('option',s.serviceName);o.value=i;$('serviceSelect').append(o)});if(!activeServices.length)$('services').append(el('p','No matching demo services found.'));$('serviceSelect').disabled=!activeServices.length;if(activeServices.length>1)$('serviceSelect').value='1';renderPreview()}function selected(){return activeServices[Number($('serviceSelect').value)]}function renderPreview(){const s=selected();$('selectedService').textContent=s?`${s.serviceName} · ${s.serviceDate} · ${s.pickupTime} · ${s.pickupLocation}`:'No service selected';$('messagePreview').textContent=s?`Hello ${$('guest').value},\n\nThis is a friendly reminder of your upcoming service with Destination Asia:\n\n• Service: ${s.serviceName}\n• Pick-up time: ${s.pickupTime}\n• Meeting point: ${s.pickupLocation}\n\nPlease be ready a few minutes before your pick-up time. If anything changes, simply reply to this message.\n\nDestination Asia Malaysia`:'Select a demo service to preview the message.'}function preset(offset,time){const s=selected();if(!s)return;const d=new Date(s.iso+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+offset);$('sendDate').value=d.toISOString().slice(0,10);$('sendTime').value=time}$('dayBefore').onclick=()=>preset(-1,'18:00');$('sameDay').onclick=()=>preset(0,'08:00');$('serviceSelect').onchange=()=>{preset(-1,'18:00');renderPreview()};$('guest').oninput=renderPreview;function lookupBooking(ref){const r=String(ref||'').trim().toUpperCase();$('bookingRef').textContent=r||'Not assigned';$('manualRef').value=r;const ok=r==='MYL900001';$('status').textContent=ok?'3 demo services found.':'Design preview: use MYL900001.';showServices({success:ok,services:ok?demo:[]});tab('services')}$('searchButton').onclick=()=>lookupBooking($('manualRef').value);$('manualRef').onkeydown=e=>{if(e.key==='Enter')lookupBooking($('manualRef').value)};lookupBooking('MYL900001');
-</script></body></html>
+
+</script>
+
+<script>
+(function () {
+
+  const panel = document.createElement("div");
+  panel.className = "card";
+
+  const heading = document.createElement("h3");
+  heading.textContent = "Connection Diagnostics";
+
+  const output = document.createElement("pre");
+  output.style.whiteSpace = "pre-wrap";
+  output.style.overflowWrap = "anywhere";
+  output.style.fontSize = "12px";
+
+  const embedded = window.parent !== window;
+  let received = false;
+  let keyDetected = false;
+  let fields = new Set();
+
+  const allowed = [
+    "source", "event", "version", "data",
+    "context", "contact", "conversation",
+    "customattributes", "appkey",
+    "contextappkey", "key", "token",
+    "auth", "payload"
+  ];
+
+  function scan(obj, depth = 0) {
+    if (!obj || typeof obj !== "object" ||
+        Array.isArray(obj) || depth > 6) return;
+
+    Object.keys(obj).forEach(function (name) {
+      const field = name.replace(/[^a-z0-9]/gi, "")
+                        .toLowerCase();
+
+      if (allowed.includes(field)) {
+        fields.add(field);
+      }
+
+      if (
+        ["appkey", "contextappkey"].includes(field) &&
+        typeof obj[name] === "string" &&
+        obj[name].length > 0
+      ) {
+        keyDetected = true;
+      }
+
+      scan(obj[name], depth + 1);
+    });
+  }
+
+  function render() {
+    output.textContent = [
+      "Embedded: " + (embedded ? "Yes" : "No"),
+      "Parent message: " + (received ? "Received" : "Waiting"),
+      "App Key field: " + (keyDetected ? "Detected" : "Not detected"),
+      "Contact field: " + (fields.has("contact") ? "Detected" : "Not detected"),
+      "Recognised fields: " + (Array.from(fields).join(", ") || "None")
+    ].join("\n");
+  }
+
+  window.addEventListener("message", function (event) {
+    if (!embedded ||
+        event.origin !== "https://web.chatlyn.com" ||
+        event.source !== window.parent) return;
+
+    received = true;
+    scan(event.data);
+    render();
+  });
+
+  const button = document.createElement("button");
+  button.textContent = "Request Chatlyn context";
+  button.className = "full secondary";
+
+  button.onclick = function () {
+    if (embedded) {
+      window.parent.postMessage({
+        source: "chatlyn-app",
+        event: "ready"
+      }, "https://web.chatlyn.com");
+    }
+    render();
+  };
+
+  panel.append(heading, output, button);
+  document.querySelector("main").prepend(panel);
+
+  render();
+  button.click();
+
+})();
+</script>
+</body>
+</html>
+
