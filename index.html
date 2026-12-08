@@ -88,10 +88,88 @@ const $=id=>document.getElementById(id);const demo=[{serviceCategory:'Arrival',s
         event.origin !== "https://web.chatlyn.com" ||
         event.source !== window.parent) return;
 
-    received = true;
-    scan(event.data);
-    render();
-  });
+    
+received = true;
+scan(event.data);
+render();
+
+const appKey = event.data?.data?.app?.key;
+
+if (
+  event.data?.source === "chatlyn" &&
+  event.data?.event === "context" &&
+  event.data?.version === 1 &&
+  typeof appKey === "string" &&
+  appKey.length > 0
+) {
+  testBackendAuthentication(appKey);
+}
+);
+
+let authenticationRunning = false;
+
+async function testBackendAuthentication(appKey) {
+
+  if (authenticationRunning) return;
+
+  authenticationRunning = true;
+
+  const resultBox = document.createElement("p");
+  resultBox.textContent = "Backend authentication: Testing...";
+  panel.append(resultBox);
+
+  try {
+
+    const response = await fetch(
+      "https://script.google.com/macros/s/AKfycbygZPLwJxv9ghx4NDJeYrkJoxWKDtHhzOF0Ft_A3RLnbSru1hb1H7Rfi7bGgKGMGHFcvg/exec",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain;charset=UTF-8"
+        },
+        credentials: "omit",
+        body: JSON.stringify({
+          action: "testAuthentication",
+          appKey: appKey
+        })
+      }
+    );
+
+    const result = await response.json();
+
+    if (
+      result.success === true &&
+      result.authenticated === true
+    ) {
+
+      resultBox.textContent =
+        "Backend authentication: PASSED";
+
+      resultBox.style.color = "#18834b";
+
+    } else {
+
+      resultBox.textContent =
+        "Backend authentication: DENIED";
+
+      resultBox.style.color = "#b42318";
+
+    }
+
+  } catch (error) {
+
+    resultBox.textContent =
+      "Backend authentication: CONNECTION ERROR";
+
+    resultBox.style.color = "#b42318";
+
+  } finally {
+
+    authenticationRunning = false;
+
+  }
+
+}
 
   const button = document.createElement("button");
   button.textContent = "Request Chatlyn context";
