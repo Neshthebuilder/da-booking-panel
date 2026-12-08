@@ -35,7 +35,8 @@ const $=id=>document.getElementById(id);const demo=[{serviceCategory:'Arrival',s
 
   const embedded = window.parent !== window;
   let received = false;
-  let keyDetected = false;
+  let keyDetected = false; 
+  let keyPath = "";
   let fields = new Set();
 
   const allowed = [
@@ -46,7 +47,7 @@ const $=id=>document.getElementById(id);const demo=[{serviceCategory:'Arrival',s
     "auth", "payload"
   ];
 
-  function scan(obj, depth = 0) {
+  function scan(obj, depth = 0, path = "message") {
     if (!obj || typeof obj !== "object" ||
         Array.isArray(obj) || depth > 6) return;
 
@@ -63,10 +64,11 @@ const $=id=>document.getElementById(id);const demo=[{serviceCategory:'Arrival',s
         typeof obj[name] === "string" &&
         obj[name].length > 0
       ) {
-        keyDetected = true;
+        keyDetected = true; 
+        keyPath = path + "." + name;
       }
 
-      scan(obj[name], depth + 1);
+      scan(obj[name], depth + 1, path + "." + name);
     });
   }
 
@@ -75,6 +77,7 @@ const $=id=>document.getElementById(id);const demo=[{serviceCategory:'Arrival',s
       "Embedded: " + (embedded ? "Yes" : "No"),
       "Parent message: " + (received ? "Received" : "Waiting"),
       "App Key field: " + (keyDetected ? "Detected" : "Not detected"),
+      "Key location: " + (keyPath || "Unknown"),
       "Contact field: " + (fields.has("contact") ? "Detected" : "Not detected"),
       "Recognised fields: " + (Array.from(fields).join(", ") || "None")
     ].join("\n");
