@@ -26,7 +26,7 @@ const $=id=>document.getElementById(id);const demo=[{serviceCategory:'Arrival',s
   panel.className = "card";
 
   const heading = document.createElement("h3");
-  heading.textContent = "Connection Diagnostics";
+  heading.textContent = "Connection Diagnostics · V2.5";
 
   const output = document.createElement("pre");
   output.style.whiteSpace = "pre-wrap";
@@ -98,15 +98,19 @@ const appKey = event.data?.data?.app?.key;
 if (
   event.data?.source === "chatlyn" &&
   event.data?.event === "context" &&
-  event.data?.version === 1 &&
+  String(event.data?.version) === "1" &&
   typeof appKey === "string" &&
   appKey.length > 0
 ) {
   testBackendAuthentication(appKey);
+} else {
+  resultBox.textContent = "Backend authentication: Context format not matched";
 }
-  });
+});
 
 let authenticationRunning = false;
+const resultBox = document.createElement("p");
+resultBox.textContent = "Backend authentication: Waiting for context";
 
 async function testBackendAuthentication(appKey) {
 
@@ -114,9 +118,7 @@ async function testBackendAuthentication(appKey) {
 
   authenticationRunning = true;
 
-  const resultBox = document.createElement("p");
   resultBox.textContent = "Backend authentication: Testing...";
-  panel.append(resultBox);
 
   try {
 
@@ -185,7 +187,7 @@ async function testBackendAuthentication(appKey) {
     render();
   };
 
-  panel.append(heading, output, button);
+  panel.append(heading, output, button, resultBox);
   document.querySelector("main").prepend(panel);
 
   render();
@@ -195,4 +197,3 @@ async function testBackendAuthentication(appKey) {
 </script>
 </body>
 </html>
-
