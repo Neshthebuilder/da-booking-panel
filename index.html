@@ -275,7 +275,7 @@ footer {
 <small>Malaysia | Operations Concierge</small>
 </header>
 <main>
-<div class="notice">V2.8 · Live booking lookup test · No messages will be sent.</div>
+<div class="notice">V2.9 · Recipient integration test · No messages will be sent.</div>
 <div class="row" style="margin-top:12px">
 <input id="manualRef" placeholder="Enter MYL reference"  autocomplete="off">
 <button id="searchButton">Search</button>
@@ -326,7 +326,12 @@ footer {
 <label for="guest">Guest name</label>
 <input id="guest" >
 <label>Recipient</label>
-<div class="muted">Not connected — sending disabled</div>
+<div class="card" id="recipientCard">
+    <div id="recipientNumber" class="muted">Waiting for Chatlyn context</div>
+    <p id="recipientStatus" class="muted"></p>
+    <p id="recipientBookingWarning" class="error" hidden></p>
+    <button id="refreshContact" class="secondary full" type="button">Refresh contact details</button>
+</div>
 <h2>When to send</h2>
 <div class="pair">
 <button class="secondary" id="dayBefore">Day before · 6 PM</button>
@@ -440,7 +445,7 @@ Kindly confirm your availability for this service.</div>
 </fieldset>
 </section>
 </main>
-<footer>DA Operations Concierge · V2.8 · Read-only integration test</footer><script>
+<footer>DA Operations Concierge · V2.9 · Read-only integration test</footer><script>
 const $=id=>document.getElementById(id);
 let activeServices=[];
 function tab(id){
@@ -539,6 +544,42 @@ $('guest').oninput=renderPreview;
 const API="https://script.google.com/macros/s/AKfycbygZPLwJxv9ghx4NDJeYrkJoxWKDtHhzOF0Ft_A3RLnbSru1hb1H7Rfi7bGgKGMGHFcvg/exec";
 const ORIGIN="https://web.chatlyn.com";
 let key="", generation=0, controller, contextSignature="";
+let recipientContext = null;
+
+function validPhone(value) {
+    if (typeof value !== 'string') return '';
+    const phone = value.trim().replace(/[\s().-]/g, '');
+    return /^\+[1-9]\d{7,14}$/.test(phone) ? phone : '';
+}
+
+function getRecipient(contact, conversation, ref) {
+    const identifiers = Array.isArray(contact.identifiers) ? contact.identifiers : [];
+    const phones = [...new Set([contact.phone, ...identifiers
+        .filter(item => item && item.type === 'phone')
+        .map(item => item.value)].map(validPhone).filter(Boolean))];
+    return {
+        contactId: contact.id || '',
+        conversationId: conversation.id || '',
+        bookingRef: ref,
+        phone: phones.length === 1 ? phones[0] : '',
+        multiple: phones.length > 1
+    };
+}
+
+function renderRecipient(ref) {
+    const r = recipientContext;
+    const number = $('recipientNumber');
+    const status = $('recipientStatus');
+    const warning = $('recipientBookingWarning');
+    number.textContent = r?.phone || 'Contact number unavailable';
+    number.className = r?.phone ? 'success' : 'muted';
+    status.textContent = !r ? 'Waiting for Chatlyn context.' : r.multiple
+        ? 'Multiple numbers found. Verify the intended WhatsApp number in Chatlyn.'
+        : r.phone ? 'Retrieved from Chatlyn. Confirm this number is WhatsApp-enabled.'
+        : 'Please obtain the guest’s international WhatsApp number and update the Chatlyn contact card.';
+    warning.hidden = !r || (!!r.bookingRef && ref === r.bookingRef);
+    warning.textContent = warning.hidden ? '' : 'Booking is not matched to the assigned contact reference. Verify in Chatlyn before scheduling.';
+}
 function clearServices(){
     showServices({
         success:false
@@ -562,6 +603,7 @@ function clearServices(){
     tab('services');
     $('manualRef').value=r;
     $('bookingRef').textContent=r||'Not assigned';
+    renderRecipient(r);
     if(!key){
         $('status').textContent='Open inside Chatlyn and wait for context.';
         return;
@@ -618,14 +660,23 @@ function getGuestName(contact) {
     };
     const k=m.data?.app?.key;
     const ref=String(a.myl_booking_ref||a.booking_ref||'').trim().toUpperCase();
-    const signature=JSON.stringify([c.id||'',m.data?.conversation?.id||'',ref]);
+    const nextRecipient = getRecipient(c, m.data?.conversation || {}, ref);
+    const signature=JSON.stringify([nextRecipient,getGuestName(c)]);
     if(signature===contextSignature&&key===k)return;
     contextSignature=signature;
     key=typeof k==='string'?k:'';
-    $('guest').value = getGuestName(c);
+    recipientContext = key ? nextRecipient : null;
+    $('guest').value = key ? getGuestName(c) : '';
+    renderRecipient(ref);
     lookupBooking(ref);
 });
+$('refreshContact').onclick = () => {
+    if (window.parent !== window) {
+        window.parent.postMessage({source:'chatlyn-app',event:'refresh'}, ORIGIN);
+    }
+};
 clearServices();
+renderRecipient('');
 $('status').textContent='Waiting for Chatlyn context.';
 if(window.parent!==window)window.parent.postMessage({
     source:'chatlyn-app',event:'ready'
