@@ -275,7 +275,7 @@ footer {
 <small>Malaysia | Operations Concierge</small>
 </header>
 <main>
-<div class="notice">V3.0.3 · Dry-run scheduling test · No messages will be sent.</div>
+<div class="notice">V3.0.4.5 · Dry-run scheduling test · No messages will be sent.</div>
 <div class="row" style="margin-top:12px">
 <input id="manualRef" placeholder="Enter MYL reference"  autocomplete="off">
 <button id="searchButton">Search</button>
@@ -362,11 +362,13 @@ footer {
 <p id="scheduleResult" role="status" aria-live="polite" style="overflow-wrap:anywhere"></p>
 <p class="muted">Test recipient only. No WhatsApp message will be sent.</p>
 <h2>Scheduled messages</h2>
-<p class="muted">Scheduled message integration pending.</p>
+<button id="refreshMessages" class="secondary full" type="button">Refresh scheduled messages</button>
+<div id="messageHistory" aria-live="polite"></div>
 </section>
 <section id="activity" role="tabpanel" hidden>
 <h2>Booking activity</h2>
-<p class="muted">Activity history integration pending.</p>
+<button id="refreshActivity" class="secondary full" type="button">Refresh activity</button>
+<div id="activityHistory" aria-live="polite"></div>
 </section>
 <section id="supplier" role="tabpanel" hidden>
 <div class="row">
@@ -448,12 +450,13 @@ Kindly confirm your availability for this service.</div>
 </fieldset>
 </section>
 </main>
-<footer>DA Operations Concierge · V3.0.3 · Dry-run scheduling test</footer><script>
+<footer>DA Operations Concierge · V3.0.4.5 · Dry-run scheduling test</footer><script>
 const $=id=>document.getElementById(id);
 let activeServices=[];
 function tab(id){
     document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===id)));
-    document.querySelectorAll('main section').forEach(s=>s.hidden=s.id!==id)
+    document.querySelectorAll('main section').forEach(s=>s.hidden=s.id!==id);
+    if(id==='messages'||id==='activity') loadHistory(id);
 }document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 function el(tag,text,cls){
     const e=document.createElement(tag);
@@ -604,6 +607,7 @@ function clearServices(){
     return d.getUTCDate()===+m[1]?d.toISOString().slice(0,10):'';
 } async function lookupBooking(ref){
     const r=String(ref||'').trim().toUpperCase();
+    resetHistory();
     const seq=++generation;
     if(controller)controller.abort();
     clearServices();
@@ -679,6 +683,11 @@ function getGuestName(contact) {
 });
 $('refreshContact').onclick = () => {
     invalidateSchedule();
+    resetHistory();
+    contextSignature='';
+    recipientContext=null;
+    renderRecipient($('bookingRef').textContent);
+    updateSchedule();
     if (window.parent !== window) {
         window.parent.postMessage({source:'chatlyn-app',event:'refresh'}, ORIGIN);
     }
@@ -736,10 +745,67 @@ $('scheduleButton').onclick=async()=>{
         if(!response.ok||result.success!==true||!result.messageId||result.status!=='Dry Run')throw Error('Request rejected or requires review.');
         $('scheduleResult').className='success';
         $('scheduleResult').textContent=(result.duplicate?'Existing dry-run reminder found. Original details retained; verify before reuse.':'Dry-run reminder created.')+' Message ID: '+result.messageId;
+        loadHistory('messages');
+        loadHistory('activity');
     }catch(e){
         if(revision===scheduleRevision){$('scheduleResult').className='error';$('scheduleResult').textContent='Request rejected or outcome unconfirmed. Check Message_Queue before retrying. No live sending is enabled.';}
     }finally{clearTimeout(timeout);schedulingBusy=false;$('confirmRecipient').checked=false;updateSchedule();}
 };
+
+// V3.0.4.5: read-only history; backend restricts to test recipient.
+const historyRequests={messages:null,activity:null};
+const historyTargets={messages:'messageHistory',activity:'activityHistory'};
+function resetHistory(){
+    for(const kind of Object.keys(historyTargets)){
+        historyRequests[kind]?.abort();
+        historyRequests[kind]=null;
+        $(historyTargets[kind]).replaceChildren(el('p','Open this tab to retrieve history.','muted'));
+    }
+}
+async function loadHistory(kind){
+    const target=$(historyTargets[kind]);
+    historyRequests[kind]?.abort();
+    historyRequests[kind]=null;
+    const r=recipientContext, ref=$('bookingRef').textContent;
+    target.replaceChildren();
+    if(!key||!r||!r.phone||r.multiple||!r.contactId||r.bookingRef!==ref||!/^MYL[0-9]+$/.test(ref)){
+        target.append(el('p','History requires a matching Chatlyn booking and contact number.','muted'));return;
+    }
+    const local=new AbortController();historyRequests[kind]=local;
+    const seq=generation;
+    const current=()=>historyRequests[kind]===local&&generation===seq&&recipientContext===r;
+    const timeout=setTimeout(()=>local.abort(),30000);
+    target.append(el('p','Loading history…','muted'));
+    try{
+        const response=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',cache:'no-store',signal:local.signal,body:JSON.stringify({action:kind==='messages'?'getScheduledMessages':'getBookingActivity',appKey:key,bookingRef:ref,contactId:String(r.contactId),phoneNumber:r.phone})});
+        const result=await response.json();
+        if(!current())return;
+        const records=result[kind];
+        if(!response.ok||result.success!==true||result.bookingRef!==ref||!Array.isArray(records)||result.count!==records.length||records.some(x=>!x||x.bookingRef!==ref||!x.messageId))throw Error('Invalid history response');
+        const ids=records.map(x=>kind==='messages'?x.messageId:x.logId);
+        if(ids.some(x=>!x)||new Set(ids).size!==ids.length)throw Error('Duplicate history records');
+        target.replaceChildren();
+        if(!records.length)target.append(el('p','No matching records found.','muted'));
+        for(const x of records){
+            const card=el('div','','card');
+            card.append(el('h3',kind==='messages'?(x.guestServiceName||x.originalServiceName||'Service reminder'):(x.event||'Activity')));
+            if(kind==='messages'){
+                [['Service date','serviceDate'],['Original service','originalServiceName'],['Recipient','guestName'],['Pick-up','pickupTime'],['Meeting point','meetingPoint'],['Requested send time (MYT)','scheduledAt'],['Created (MYT)','createdAt'],['Status','status'],['Delivery attempts','attemptCount'],['Message ID','messageId']].forEach(([l,k])=>addDetail(card,l,x[k]));
+                if(x.status==='Dry Run')card.append(el('p','Dry run only — no message sent.','muted'));
+                const pair=el('div','','pair');
+                for(const name of ['Reschedule','Cancel']){const b=el('button',name,'secondary');b.disabled=true;pair.append(b);}card.append(pair);
+            }else{
+                [['Event time (MYT)','eventTimestamp'],['Template','templateName'],['Requested send time (MYT)','scheduledAt'],['Status','status'],['Performed by','performedBy'],['Message ID','messageId']].forEach(([l,k])=>addDetail(card,l,x[k]));
+            }
+            target.append(card);
+        }
+    }catch(e){if(current())target.replaceChildren(el('p','History unavailable or access denied. Test recipient only. Refresh to retry.','error'));}
+    finally{clearTimeout(timeout);if(current())historyRequests[kind]=null;}
+}
+$('refreshMessages').onclick=()=>loadHistory('messages');
+$('refreshActivity').onclick=()=>loadHistory('activity');
+resetHistory();
+
 clearServices();
 renderRecipient('');
 $('status').textContent='Waiting for Chatlyn context.';
