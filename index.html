@@ -288,6 +288,29 @@ button.cancel-confirm:not(:disabled) {
     background:#b42318;
     border-color:#b42318
 }
+
+.reschedule-panel {
+    margin-top:12px;
+    padding:12px;
+    border:1px solid #cbd5df;
+    border-radius:7px;
+    background:#f5f8fb;
+    overflow-wrap:anywhere
+}
+
+.reschedule-panel .pair {
+    grid-template-columns:repeat(2,minmax(0,1fr))
+}
+
+.reschedule-panel .pair > * {
+    min-width:0
+}
+
+@media(max-width:350px) {
+    .reschedule-panel .timing-fields {
+        grid-template-columns:1fr
+    }
+}
 </style></head>
 <body>
 <header>
@@ -295,7 +318,7 @@ button.cancel-confirm:not(:disabled) {
 <small>Malaysia | Operations Concierge</small>
 </header>
 <main>
-<div class="notice">V3.0.5.6 · Dry-run scheduling test · No messages will be sent.</div>
+<div class="notice">V3.0.6.5 · Dry-run scheduling test · No messages will be sent.</div>
 <div class="row" style="margin-top:12px">
 <input id="manualRef" placeholder="Enter MYL reference"  autocomplete="off">
 <button id="searchButton">Search</button>
@@ -471,7 +494,7 @@ Kindly confirm your availability for this service.</div>
 </fieldset>
 </section>
 </main>
-<footer>DA Operations Concierge · V3.0.5.6 · Dry-run scheduling test</footer><script>
+<footer>DA Operations Concierge · V3.0.6.5 · Dry-run scheduling test</footer><script>
 const $=id=>document.getElementById(id);
 let activeServices=[];
 function tab(id){
@@ -773,12 +796,12 @@ $('scheduleButton').onclick=async()=>{
     }finally{clearTimeout(timeout);schedulingBusy=false;$('confirmRecipient').checked=false;updateSchedule();}
 };
 
-// V3.0.5.6: history and confirmed dry-run cancellation.
+// V3.0.6.5: history and confirmed dry-run reminder actions.
 // The backend remains responsible for test recipient and ownership checks.
 const historyRequests={messages:null,activity:null};
 const historyTargets={messages:'messageHistory',activity:'activityHistory'};
 
-const pendingCancellations = new Set();
+const pendingReminderActions = new Set();
 const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function cancellationEligible(record) {
@@ -794,13 +817,144 @@ function cancellationStatus(message, type = '') {
     status.className = type;
 }
 
-function addCancellationControls(card, record, recipient, ref, seq) {
+
+// History timestamps are in Malaysia time. Do not interpret them in the
+// browser's timezone or guess ambiguous numeric dates.
+function reminderDate(value) {
+    const raw = String(value || '').trim();
+    const numeric = raw.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);
+    let date = isoDate(raw);
+    if (!date && numeric) {
+        const a = Number(numeric[1]), b = Number(numeric[2]);
+        if (a > 12 && b <= 12) {
+            date = numeric[3] + '-' + String(b).padStart(2,'0') + '-' + String(a).padStart(2,'0');
+        } else if (b > 12 && a <= 12) {
+            date = numeric[3] + '-' + String(a).padStart(2,'0') + '-' + String(b).padStart(2,'0');
+        } else if (a === b) {
+            date = numeric[3] + '-' + String(a).padStart(2,'0') + '-' + String(b).padStart(2,'0');
+        }
+    }
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
+    const d = new Date(date + 'T00:00:00Z');
+    return Number.isFinite(d.getTime()) &&
+        d.toISOString().slice(0,10) === date ? date : '';
+}
+
+function reminderClock(value) {
+    const m = String(value || '').trim()
+        .match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+    if (!m) return '';
+    let hour = Number(m[1]);
+    const minute = Number(m[2]), second = Number(m[3] || 0);
+    if (hour > 23 || minute > 59 || second > 59 ||
+        (m[4] && (hour < 1 || hour > 12))) return '';
+    if (m[4]) hour = hour % 12 + (m[4].toUpperCase() === 'PM' ? 12 : 0);
+    return [hour, minute, second].map(v => String(v).padStart(2,'0')).join(':');
+}
+
+function malaysiaTimestamp(value) {
+    const raw = String(value || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(raw)) {
+        const d = new Date(raw);
+        if (!Number.isFinite(d.getTime()) || d.getUTCMilliseconds() !== 0) return '';
+        return new Date(d.getTime() + 28800000).toISOString().slice(0,19).replace('T',' ');
+    }
+    const local = raw.replace(/\s*(?:MYT|GMT\+0?8(?::00)?|UTC\+0?8(?::00)?)$/i, '');
+    const m = local.match(/^(.+?)[,\sT·]+(\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?)$/i);
+    if (!m) return '';
+    const date = reminderDate(m[1].trim());
+    const clock = reminderClock(m[2]);
+    return date && clock ? date + ' ' + clock : '';
+}
+
+function validateReminderTiming(original, serviceDate, pickupTime, date, time) {
+    if (!reminderDate(date) || reminderDate(date) !== date ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+        return 'Choose a valid sending date and time.';
+    }
+    const revised = date + ' ' + time + ':00';
+    if (revised === original) return 'Choose a different sending time.';
+    if (Date.parse(date + 'T' + time + ':00+08:00') <= Date.now())
+        return 'The new sending time must be in the future.';
+    if (serviceDate && date > serviceDate)
+        return 'The reminder cannot be scheduled after the service date.';
+    if (serviceDate && date === serviceDate) {
+        const pickup = reminderClock(pickupTime);
+        if (!pickup) return 'Same-day reminders require a valid pickup time.';
+        if (time + ':00' >= pickup) return 'The reminder must be sent before pickup.';
+    }
+    return '';
+}
+
+function showReschedulingPanel(card, record, original, canAct, close, submit) {
+    const panel = el('div','','reschedule-panel');
+    panel.append(el('h3','Reschedule reminder'));
+    addDetail(panel,'Original sending time (MYT)',original);
+    panel.append(el('p','Only the sending time changes. The message and recipient stay the same.','muted'));
+
+    const fields = el('div','','pair timing-fields');
+    const dateLabel = el('label','New sending date (MYT)');
+    const timeLabel = el('label','New sending time (MYT)');
+    const date = el('input','');
+    const time = el('input','');
+    date.type = 'date';
+    time.type = 'time';
+    date.value = original.slice(0,10);
+    time.value = original.slice(11,16);
+    date.min = new Date(Date.now() + 28800000).toISOString().slice(0,10);
+    const serviceDate = reminderDate(record.serviceDate);
+    if (serviceDate) date.max = serviceDate;
+    time.step = '60';
+    dateLabel.append(date);
+    timeLabel.append(time);
+    fields.append(dateLabel,timeLabel);
+    panel.append(fields);
+
+    const hint = el('p','Choose a different sending time.','muted');
+    hint.setAttribute('aria-live','polite');
+    const actions = el('div','','pair');
+    const back = el('button','Go back','secondary');
+    const confirm = el('button','Confirm rescheduling');
+    back.type = confirm.type = 'button';
+    actions.append(back,confirm);
+    panel.append(hint,actions);
+    card.append(panel);
+
+    function validate() {
+        const error = validateReminderTiming(
+            original,serviceDate,record.pickupTime,date.value,time.value
+        );
+        confirm.disabled = !!error || !canAct();
+        hint.textContent = error || ('New sending time: ' + date.value + ' ' + time.value + ' MYT');
+        hint.className = error ? 'muted' : 'success';
+        return !error && canAct();
+    }
+    date.oninput = date.onchange = time.oninput = time.onchange = validate;
+    back.onclick = () => { panel.remove(); close(); };
+    confirm.onclick = async () => {
+        if (!panel.isConnected || !validate()) return;
+        const sendDate = date.value, sendTime = time.value;
+        confirm.disabled = back.disabled = date.disabled = time.disabled = true;
+        confirm.textContent = 'Rescheduling…';
+        await submit({
+            expectedScheduledAt:original,
+            sendDate,
+            sendTime,
+            confirmRescheduling:true
+        });
+    };
+    validate();
+}
+
+function addReminderControls(card, record, recipient, ref, seq) {
     const appKey = key;
     const id = record.messageId;
     const pair = el('div', '', 'pair');
     const reschedule = el('button', 'Reschedule', 'secondary');
     reschedule.type = 'button';
-    reschedule.disabled = true;
+    const original = malaysiaTimestamp(record.scheduledAt);
+    const canReadOriginal = !!original && original.endsWith(':00');
+    let openAction = '';
 
     const cancel = el('button',
         record.status === 'Cancelled' ? 'Cancelled' : 'Cancel',
@@ -823,18 +977,93 @@ function addCancellationControls(card, record, recipient, ref, seq) {
         card.isConnected &&
         record.bookingRef === ref &&
         cancellationEligible(record) &&
-        !pendingCancellations.has(id);
+        !pendingReminderActions.has(id);
 
-    cancel.disabled = !cancellationEligible(record) ||
-        pendingCancellations.has(id);
+    function updateButtons() {
+        const disabled = !!openAction || !cancellationEligible(record) ||
+            pendingReminderActions.has(id);
+        cancel.disabled = disabled;
+        reschedule.disabled = disabled || !canReadOriginal;
+    }
 
+    function closeAction() {
+        openAction = '';
+        updateButtons();
+    }
+
+    updateButtons();
     pair.append(reschedule, cancel);
     card.append(pair);
+    if (cancellationEligible(record) && !canReadOriginal) {
+        card.append(el('p','Rescheduling requires a recognised original sending time. Refresh or contact support.','muted'));
+    }
+
+    reschedule.onclick = () => {
+        if (openAction || !canCancel() || !canReadOriginal) return;
+        openAction = 'reschedule';
+        updateButtons();
+        showReschedulingPanel(card,record,original,
+            () => openAction === 'reschedule' && canCancel(),
+            closeAction,
+            async timings => {
+                if (openAction !== 'reschedule' || !canCancel()) return;
+                pendingReminderActions.add(id);
+                cancellationStatus('Rescheduling selected dry-run reminder…','muted');
+                const aborter = new AbortController();
+                const timeout = setTimeout(() => aborter.abort(),45000);
+                try {
+                    const response = await fetch(API,{
+                        method:'POST',
+                        headers:{'Content-Type':'text/plain;charset=UTF-8'},
+                        credentials:'omit',
+                        cache:'no-store',
+                        signal:aborter.signal,
+                        body:JSON.stringify({
+                            action:'rescheduleMessage',
+                            appKey,
+                            messageId:id,
+                            bookingRef:ref,
+                            contactId:String(recipient.contactId),
+                            phoneNumber:recipient.phone,
+                            ...timings
+                        })
+                    });
+                    const result = await response.json();
+                    const expected = timings.sendDate + ' ' + timings.sendTime + ':00';
+                    if (!response.ok || result.success !== true ||
+                        result.messageId !== id || result.status !== 'Dry Run' ||
+                        result.scheduledAt !== expected) {
+                        throw Error('Rescheduling rejected or outcome unconfirmed');
+                    }
+                    if (currentScope()) {
+                        cancellationStatus(
+                            (result.duplicate ? 'Reminder was already rescheduled.' : 'Reminder rescheduled successfully.') +
+                            ' New sending time: ' + expected + ' MYT.',
+                            'success'
+                        );
+                    }
+                } catch (error) {
+                    if (currentScope()) cancellationStatus(
+                        'Rescheduling rejected or outcome unconfirmed. Review refreshed history before retrying. If history is unavailable, check Message_Queue and Message_Log.',
+                        'error'
+                    );
+                } finally {
+                    clearTimeout(timeout);
+                    pendingReminderActions.delete(id);
+                    if (currentScope()) {
+                        loadHistory('messages');
+                        loadHistory('activity');
+                    }
+                }
+            }
+        );
+    };
 
     cancel.onclick = () => {
-        if (!canCancel()) return;
+        if (openAction || !canCancel()) return;
 
-        cancel.disabled = true;
+        openAction = 'cancel';
+        updateButtons();
         const confirmation = el('div', '', 'cancel-confirmation');
         confirmation.append(
             el('h3', 'Cancel this reminder?'),
@@ -855,13 +1084,13 @@ function addCancellationControls(card, record, recipient, ref, seq) {
 
         back.onclick = () => {
             confirmation.remove();
-            cancel.disabled = !canCancel();
+            closeAction();
         };
 
         confirm.onclick = async () => {
-            if (!confirmation.isConnected || !canCancel()) return;
+            if (!confirmation.isConnected || openAction !== 'cancel' || !canCancel()) return;
 
-            pendingCancellations.add(id);
+            pendingReminderActions.add(id);
             confirm.disabled = back.disabled = true;
             confirm.textContent = 'Cancelling…';
             cancellationStatus('Cancelling selected dry-run reminder…', 'muted');
@@ -910,7 +1139,7 @@ function addCancellationControls(card, record, recipient, ref, seq) {
                 }
             } finally {
                 clearTimeout(timeout);
-                pendingCancellations.delete(id);
+                pendingReminderActions.delete(id);
 
                 // Refresh only the same contact and booking; a request may
                 // finish after the agent has switched to another conversation.
@@ -961,9 +1190,18 @@ async function loadHistory(kind){
             if(kind==='messages'){
                 [['Service date','serviceDate'],['Original service','originalServiceName'],['Recipient','guestName'],['Pick-up','pickupTime'],['Meeting point','meetingPoint'],['Requested send time (MYT)','scheduledAt'],['Created (MYT)','createdAt'],['Status','status'],['Delivery attempts','attemptCount'],['Message ID','messageId']].forEach(([l,k])=>addDetail(card,l,x[k]));
                 if(x.status==='Dry Run')card.append(el('p','Dry run only — no message sent.','muted'));
-                addCancellationControls(card, x, r, ref, seq);
+                addReminderControls(card, x, r, ref, seq);
             }else{
                 [['Event time (MYT)','eventTimestamp'],['Template','templateName'],['Requested send time (MYT)','scheduledAt'],['Status','status'],['Performed by','performedBy'],['Message ID','messageId']].forEach(([l,k])=>addDetail(card,l,x[k]));
+                if(x.event==='Dry Run Rescheduled' && x.details){
+                    try{
+                        const detail=typeof x.details==='string'?JSON.parse(x.details):x.details;
+                        if(detail && typeof detail.previousScheduledAt==='string' && typeof detail.newScheduledAt==='string'){
+                            addDetail(card,'Previous sending time (MYT)',detail.previousScheduledAt);
+                            addDetail(card,'Revised sending time (MYT)',detail.newScheduledAt);
+                        }
+                    }catch(e){ /* Original audit details remain in Message_Log. */ }
+                }
             }
             target.append(card);
         }
