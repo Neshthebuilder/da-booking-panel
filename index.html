@@ -268,6 +268,26 @@ footer {
 .error {
     color:#b42318
 }
+
+.cancel-confirmation {
+    margin-top:12px;
+    padding:12px;
+    border:1px solid #f1c5c2;
+    border-radius:7px;
+    background:#fff7f6;
+    overflow-wrap:anywhere
+}
+
+button.cancel-action:not(:disabled) {
+    color:#b42318;
+    border-color:#e5b5b1
+}
+
+button.cancel-confirm:not(:disabled) {
+    color:white;
+    background:#b42318;
+    border-color:#b42318
+}
 </style></head>
 <body>
 <header>
@@ -275,7 +295,7 @@ footer {
 <small>Malaysia | Operations Concierge</small>
 </header>
 <main>
-<div class="notice">V3.0.4.5 · Dry-run scheduling test · No messages will be sent.</div>
+<div class="notice">V3.0.5.6 · Dry-run scheduling test · No messages will be sent.</div>
 <div class="row" style="margin-top:12px">
 <input id="manualRef" placeholder="Enter MYL reference"  autocomplete="off">
 <button id="searchButton">Search</button>
@@ -363,6 +383,7 @@ footer {
 <p class="muted">Test recipient only. No WhatsApp message will be sent.</p>
 <h2>Scheduled messages</h2>
 <button id="refreshMessages" class="secondary full" type="button">Refresh scheduled messages</button>
+<p id="cancelResult" role="status" aria-live="polite" style="overflow-wrap:anywhere"></p>
 <div id="messageHistory" aria-live="polite"></div>
 </section>
 <section id="activity" role="tabpanel" hidden>
@@ -450,7 +471,7 @@ Kindly confirm your availability for this service.</div>
 </fieldset>
 </section>
 </main>
-<footer>DA Operations Concierge · V3.0.4.5 · Dry-run scheduling test</footer><script>
+<footer>DA Operations Concierge · V3.0.5.6 · Dry-run scheduling test</footer><script>
 const $=id=>document.getElementById(id);
 let activeServices=[];
 function tab(id){
@@ -752,10 +773,158 @@ $('scheduleButton').onclick=async()=>{
     }finally{clearTimeout(timeout);schedulingBusy=false;$('confirmRecipient').checked=false;updateSchedule();}
 };
 
-// V3.0.4.5: read-only history; backend restricts to test recipient.
+// V3.0.5.6: history and confirmed dry-run cancellation.
+// The backend remains responsible for test recipient and ownership checks.
 const historyRequests={messages:null,activity:null};
 const historyTargets={messages:'messageHistory',activity:'activityHistory'};
+
+const pendingCancellations = new Set();
+const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function cancellationEligible(record) {
+    return record.status === 'Dry Run' &&
+        (record.attemptCount === 0 || record.attemptCount === '0') &&
+        typeof record.messageId === 'string' &&
+        messageIdPattern.test(record.messageId);
+}
+
+function cancellationStatus(message, type = '') {
+    const status = $('cancelResult');
+    status.textContent = message;
+    status.className = type;
+}
+
+function addCancellationControls(card, record, recipient, ref, seq) {
+    const appKey = key;
+    const id = record.messageId;
+    const pair = el('div', '', 'pair');
+    const reschedule = el('button', 'Reschedule', 'secondary');
+    reschedule.type = 'button';
+    reschedule.disabled = true;
+
+    const cancel = el('button',
+        record.status === 'Cancelled' ? 'Cancelled' : 'Cancel',
+        'secondary cancel-action');
+    cancel.type = 'button';
+
+    const currentScope = () =>
+        generation === seq &&
+        recipientContext === recipient &&
+        key === appKey &&
+        !!appKey &&
+        $('bookingRef').textContent === ref &&
+        recipient.bookingRef === ref &&
+        !!recipient.contactId &&
+        !!recipient.phone &&
+        !recipient.multiple;
+
+    const canCancel = () =>
+        currentScope() &&
+        card.isConnected &&
+        record.bookingRef === ref &&
+        cancellationEligible(record) &&
+        !pendingCancellations.has(id);
+
+    cancel.disabled = !cancellationEligible(record) ||
+        pendingCancellations.has(id);
+
+    pair.append(reschedule, cancel);
+    card.append(pair);
+
+    cancel.onclick = () => {
+        if (!canCancel()) return;
+
+        cancel.disabled = true;
+        const confirmation = el('div', '', 'cancel-confirmation');
+        confirmation.append(
+            el('h3', 'Cancel this reminder?'),
+            el('p', 'Only this dry-run reminder will be cancelled. The booking and its other services will not change.')
+        );
+        addDetail(confirmation, 'Reminder',
+            record.guestServiceName || record.originalServiceName || 'Service reminder');
+        addDetail(confirmation, 'Service date', record.serviceDate);
+        addDetail(confirmation, 'Requested send time (MYT)', record.scheduledAt);
+
+        const actions = el('div', '', 'pair');
+        const back = el('button', 'Go back', 'secondary');
+        const confirm = el('button', 'Confirm cancellation', 'cancel-confirm');
+        back.type = confirm.type = 'button';
+        actions.append(back, confirm);
+        confirmation.append(actions);
+        card.append(confirmation);
+
+        back.onclick = () => {
+            confirmation.remove();
+            cancel.disabled = !canCancel();
+        };
+
+        confirm.onclick = async () => {
+            if (!confirmation.isConnected || !canCancel()) return;
+
+            pendingCancellations.add(id);
+            confirm.disabled = back.disabled = true;
+            confirm.textContent = 'Cancelling…';
+            cancellationStatus('Cancelling selected dry-run reminder…', 'muted');
+
+            const aborter = new AbortController();
+            const timeout = setTimeout(() => aborter.abort(), 45000);
+
+            try {
+                const response = await fetch(API, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'text/plain;charset=UTF-8'},
+                    credentials: 'omit',
+                    cache: 'no-store',
+                    signal: aborter.signal,
+                    body: JSON.stringify({
+                        action: 'cancelMessage',
+                        appKey,
+                        messageId: id,
+                        bookingRef: ref,
+                        contactId: String(recipient.contactId),
+                        phoneNumber: recipient.phone,
+                        confirmCancellation: true
+                    })
+                });
+
+                const result = await response.json();
+                if (!response.ok || result.success !== true ||
+                    result.messageId !== id || result.status !== 'Cancelled') {
+                    throw Error('Cancellation rejected or outcome unconfirmed');
+                }
+
+                if (currentScope()) {
+                    cancellationStatus(
+                        result.duplicate
+                            ? 'This reminder was already cancelled.'
+                            : 'Reminder cancelled successfully.',
+                        'success'
+                    );
+                }
+            } catch (error) {
+                if (currentScope()) {
+                    cancellationStatus(
+                        'Cancellation rejected or outcome unconfirmed. Review the refreshed history before retrying. If history is unavailable, check Message_Queue and Message_Log.',
+                        'error'
+                    );
+                }
+            } finally {
+                clearTimeout(timeout);
+                pendingCancellations.delete(id);
+
+                // Refresh only the same contact and booking; a request may
+                // finish after the agent has switched to another conversation.
+                if (currentScope()) {
+                    loadHistory('messages');
+                    loadHistory('activity');
+                }
+            }
+        };
+    };
+}
+
 function resetHistory(){
+    cancellationStatus('');
     for(const kind of Object.keys(historyTargets)){
         historyRequests[kind]?.abort();
         historyRequests[kind]=null;
@@ -792,8 +961,7 @@ async function loadHistory(kind){
             if(kind==='messages'){
                 [['Service date','serviceDate'],['Original service','originalServiceName'],['Recipient','guestName'],['Pick-up','pickupTime'],['Meeting point','meetingPoint'],['Requested send time (MYT)','scheduledAt'],['Created (MYT)','createdAt'],['Status','status'],['Delivery attempts','attemptCount'],['Message ID','messageId']].forEach(([l,k])=>addDetail(card,l,x[k]));
                 if(x.status==='Dry Run')card.append(el('p','Dry run only — no message sent.','muted'));
-                const pair=el('div','','pair');
-                for(const name of ['Reschedule','Cancel']){const b=el('button',name,'secondary');b.disabled=true;pair.append(b);}card.append(pair);
+                addCancellationControls(card, x, r, ref, seq);
             }else{
                 [['Event time (MYT)','eventTimestamp'],['Template','templateName'],['Requested send time (MYT)','scheduledAt'],['Status','status'],['Performed by','performedBy'],['Message ID','messageId']].forEach(([l,k])=>addDetail(card,l,x[k]));
             }
