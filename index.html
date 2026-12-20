@@ -318,7 +318,7 @@ button.cancel-confirm:not(:disabled) {
 <small>Malaysia | Operations Concierge</small>
 </header>
 <main>
-<div class="notice">V3.0.6.5 · Dry-run scheduling test · No messages will be sent.</div>
+<div class="notice">V3.2.3 · Restricted live beta · Approved test contact only</div>
 <div class="row" style="margin-top:12px">
 <input id="manualRef" placeholder="Enter MYL reference"  autocomplete="off">
 <button id="searchButton">Search</button>
@@ -399,11 +399,11 @@ button.cancel-confirm:not(:disabled) {
 <div class="confirm">Confirm the timing</div>
 </div>
 </details>
-<label><input type="checkbox" id="confirmRecipient" style="width:auto"> I have verified the booking, recipient and reminder details.</label>
-<button id="scheduleButton" class="full" disabled>Schedule reminder (Dry Run)</button>
+<label><input type="checkbox" id="confirmRecipient" style="width:auto"> I have verified the booking, recipient and reminder details and authorise a real WhatsApp test message at the selected time.</label>
+<button id="scheduleButton" class="full" disabled>Schedule live test reminder</button>
 <p id="scheduleHint" class="muted"></p>
 <p id="scheduleResult" role="status" aria-live="polite" style="overflow-wrap:anywhere"></p>
-<p class="muted">Test recipient only. No WhatsApp message will be sent.</p>
+<p class="muted">Live test only: WhatsApp will be sent to the approved test contact when the dispatcher is enabled. Do not use passenger contacts.</p>
 <h2>Scheduled messages</h2>
 <button id="refreshMessages" class="secondary full" type="button">Refresh scheduled messages</button>
 <p id="cancelResult" role="status" aria-live="polite" style="overflow-wrap:anywhere"></p>
@@ -494,7 +494,7 @@ Kindly confirm your availability for this service.</div>
 </fieldset>
 </section>
 </main>
-<footer>DA Operations Concierge · V3.0.6.5 · Dry-run scheduling test</footer><script>
+<footer>DA Operations Concierge · V3.2.3 · Restricted live beta</footer><script>
 const $=id=>document.getElementById(id);
 let activeServices=[];
 function tab(id){
@@ -745,25 +745,23 @@ function schedulingRequest(){
     const date=$('sendDate').value,time=$('sendTime').value;
     const validDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
     if(!validDate(s.iso)||!validDate(date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)||Date.parse(date+'T'+time+':00+08:00')<=Date.now()||date>s.iso) throw Error('Choose a valid future sending time on or before the service date.');
-    // Require a recognisable pickup time for same-day reminders.
-    if(date===s.iso){
-        const m=String(s.pickupTime||'').trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
-        if(!m)throw Error('Same-day reminder requires a recognisable pickup time.');
-        let h=Number(m[1]), min=Number(m[2]);
-        if(min>59||h>23||(m[3]&&(h<1||h>12)))throw Error('Invalid pickup time.');
-        if(m[3])h=h%12+(m[3].toUpperCase()==='PM'?12:0);
-        if(Number(time.slice(0,2))*60+Number(time.slice(3))>=h*60+min)throw Error('Reminder must precede pickup.');
-    }
+    // The beta backend checks the pickup time even for earlier-day reminders.
+    const pickup=reminderClock(s.pickupTime);
+    if(!pickup||!pickup.endsWith(':00')) throw Error('Live testing requires a valid pickup time to the minute.');
+    if(date===s.iso && time+':00'>=pickup) throw Error('Reminder must precede pickup.');
+    const pickupText=String(s.pickupTime||'').trim();
+    const betaPickup=/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i.test(pickupText)
+        ? pickupText : pickup.slice(0,5);
     const text=(v,max)=>{const t=String(v??'').trim();if(!t||t.length>max||/^[=+@-]/.test(t))throw Error('Complete all reminder fields with valid text.');return t;};
     const category=text(s.serviceCategory,50);
     if(!['arrival','departure','tour','overland'].includes(category.toLowerCase()))throw Error('Unsupported service category.');
-    return {action:'scheduleMessage',appKey:key,bookingRef:ref,phoneNumber:r.phone,guestName:text($('guest').value,150),contactId:text(r.contactId,150),conversationId:text(r.conversationId,150),originalServiceName:text(s.serviceName,500),guestServiceName:text(guestServiceName(),150),serviceCategory:category,serviceDate:s.iso,pickupTime:text(s.pickupTime,30),meetingPoint:text(s.pickupLocation,500),sendDate:date,sendTime:time,templateName:'destination_asia_pickup_reminder',language:'EN'};
+    return {action:'scheduleBetaMessage',confirmLive:$('confirmRecipient').checked,appKey:key,bookingRef:ref,phoneNumber:r.phone,guestName:text($('guest').value,150),contactId:text(r.contactId,150),conversationId:text(r.conversationId,150),originalServiceName:text(s.serviceName,500),guestServiceName:text(guestServiceName(),150),serviceCategory:category,serviceDate:s.iso,pickupTime:text(betaPickup,30),meetingPoint:text(s.pickupLocation,500),sendDate:date,sendTime:time,templateName:'destination_asia_pickup_reminder',language:'EN'};
 }
 function updateSchedule(){
     let hint='';
     try{schedulingRequest();if(!$('confirmRecipient').checked)hint='Confirm the reminder details first.';}catch(e){hint=e.message;}
     $('scheduleButton').disabled=schedulingBusy||!!hint;
-    $('scheduleHint').textContent=schedulingBusy?'Submitting dry-run request…':hint;
+    $('scheduleHint').textContent=schedulingBusy?'Submitting live test reminder…':hint;
 }
 function invalidateSchedule(){
     scheduleRevision++;
@@ -786,17 +784,17 @@ $('scheduleButton').onclick=async()=>{
         const response=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',cache:'no-store',signal:controller.signal,body:JSON.stringify(request)});
         const result=await response.json();
         if(revision!==scheduleRevision)return;
-        if(!response.ok||result.success!==true||!result.messageId||result.status!=='Dry Run')throw Error('Request rejected or requires review.');
+        if(!response.ok||result.success!==true||!messageIdPattern.test(result.messageId||'')||!['Scheduled','Processing','Sent','Review Required'].includes(result.status)||(!result.duplicate&&(result.status!=='Scheduled'||result.scheduledAt!==request.sendDate+' '+request.sendTime+':00')))throw Error('Request rejected or requires review.');
         $('scheduleResult').className='success';
-        $('scheduleResult').textContent=(result.duplicate?'Existing dry-run reminder found. Original details retained; verify before reuse.':'Dry-run reminder created.')+' Message ID: '+result.messageId;
+        $('scheduleResult').textContent=(result.duplicate?'Existing reminder found. Status: '+result.status+'. Check history before retrying.':'Live test scheduled for '+result.scheduledAt+' MYT.')+' Message ID: '+result.messageId;
         loadHistory('messages');
         loadHistory('activity');
     }catch(e){
-        if(revision===scheduleRevision){$('scheduleResult').className='error';$('scheduleResult').textContent='Request rejected or outcome unconfirmed. Check Message_Queue before retrying. No live sending is enabled.';}
+        if(revision===scheduleRevision){$('scheduleResult').className='error';$('scheduleResult').textContent='Request rejected or outcome unconfirmed. Check Message_Queue before retrying. Only the approved test booking, contact and number are authorised.';}
     }finally{clearTimeout(timeout);schedulingBusy=false;$('confirmRecipient').checked=false;updateSchedule();}
 };
 
-// V3.0.6.5: history and confirmed dry-run reminder actions.
+// V3.2.3: confirmed beta and legacy dry-run reminder actions.
 // The backend remains responsible for test recipient and ownership checks.
 const historyRequests={messages:null,activity:null};
 const historyTargets={messages:'messageHistory',activity:'activityHistory'};
@@ -805,7 +803,7 @@ const pendingReminderActions = new Set();
 const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function cancellationEligible(record) {
-    return record.status === 'Dry Run' &&
+    return ['Dry Run','Scheduled'].includes(record.status) &&
         (record.attemptCount === 0 || record.attemptCount === '0') &&
         typeof record.messageId === 'string' &&
         messageIdPattern.test(record.messageId);
@@ -890,7 +888,7 @@ function showReschedulingPanel(card, record, original, canAct, close, submit) {
     const panel = el('div','','reschedule-panel');
     panel.append(el('h3','Reschedule reminder'));
     addDetail(panel,'Original sending time (MYT)',original);
-    panel.append(el('p','Only the sending time changes. The message and recipient stay the same.','muted'));
+    panel.append(el('p',record.status==='Scheduled'?'This changes the sending time of a real WhatsApp test reminder. The message and recipient stay the same.':'Only the sending time changes. The message and recipient stay the same.','muted'));
 
     const fields = el('div','','pair timing-fields');
     const dateLabel = el('label','New sending date (MYT)');
@@ -949,6 +947,7 @@ function showReschedulingPanel(card, record, original, canAct, close, submit) {
 function addReminderControls(card, record, recipient, ref, seq) {
     const appKey = key;
     const id = record.messageId;
+    const beta = record.status === 'Scheduled';
     const pair = el('div', '', 'pair');
     const reschedule = el('button', 'Reschedule', 'secondary');
     reschedule.type = 'button';
@@ -1008,7 +1007,7 @@ function addReminderControls(card, record, recipient, ref, seq) {
             async timings => {
                 if (openAction !== 'reschedule' || !canCancel()) return;
                 pendingReminderActions.add(id);
-                cancellationStatus('Rescheduling selected dry-run reminder…','muted');
+                cancellationStatus('Rescheduling selected '+(beta?'live test':'dry-run')+' reminder…','muted');
                 const aborter = new AbortController();
                 const timeout = setTimeout(() => aborter.abort(),45000);
                 try {
@@ -1019,7 +1018,7 @@ function addReminderControls(card, record, recipient, ref, seq) {
                         cache:'no-store',
                         signal:aborter.signal,
                         body:JSON.stringify({
-                            action:'rescheduleMessage',
+                            action:beta?'rescheduleBetaMessage':'rescheduleMessage',
                             appKey,
                             messageId:id,
                             bookingRef:ref,
@@ -1031,7 +1030,7 @@ function addReminderControls(card, record, recipient, ref, seq) {
                     const result = await response.json();
                     const expected = timings.sendDate + ' ' + timings.sendTime + ':00';
                     if (!response.ok || result.success !== true ||
-                        result.messageId !== id || result.status !== 'Dry Run' ||
+                        result.messageId !== id || result.status !== (beta?'Scheduled':'Dry Run') ||
                         result.scheduledAt !== expected) {
                         throw Error('Rescheduling rejected or outcome unconfirmed');
                     }
@@ -1067,7 +1066,7 @@ function addReminderControls(card, record, recipient, ref, seq) {
         const confirmation = el('div', '', 'cancel-confirmation');
         confirmation.append(
             el('h3', 'Cancel this reminder?'),
-            el('p', 'Only this dry-run reminder will be cancelled. The booking and its other services will not change.')
+            el('p', beta?'Cancel this live test reminder before dispatch. The booking and other services will not change.':'Only this dry-run reminder will be cancelled. The booking and its other services will not change.')
         );
         addDetail(confirmation, 'Reminder',
             record.guestServiceName || record.originalServiceName || 'Service reminder');
@@ -1093,7 +1092,7 @@ function addReminderControls(card, record, recipient, ref, seq) {
             pendingReminderActions.add(id);
             confirm.disabled = back.disabled = true;
             confirm.textContent = 'Cancelling…';
-            cancellationStatus('Cancelling selected dry-run reminder…', 'muted');
+            cancellationStatus('Cancelling selected '+(beta?'live test':'dry-run')+' reminder…', 'muted');
 
             const aborter = new AbortController();
             const timeout = setTimeout(() => aborter.abort(), 45000);
@@ -1106,7 +1105,7 @@ function addReminderControls(card, record, recipient, ref, seq) {
                     cache: 'no-store',
                     signal: aborter.signal,
                     body: JSON.stringify({
-                        action: 'cancelMessage',
+                        action: beta?'cancelBetaMessage':'cancelMessage',
                         appKey,
                         messageId: id,
                         bookingRef: ref,
@@ -1190,10 +1189,13 @@ async function loadHistory(kind){
             if(kind==='messages'){
                 [['Service date','serviceDate'],['Original service','originalServiceName'],['Recipient','guestName'],['Pick-up','pickupTime'],['Meeting point','meetingPoint'],['Requested send time (MYT)','scheduledAt'],['Created (MYT)','createdAt'],['Status','status'],['Delivery attempts','attemptCount'],['Message ID','messageId']].forEach(([l,k])=>addDetail(card,l,x[k]));
                 if(x.status==='Dry Run')card.append(el('p','Dry run only — no message sent.','muted'));
+                if(x.status==='Scheduled')card.append(el('p','Pending dispatch. Use Cancel if the live test is no longer needed.','muted'));
+                if(x.status==='Sent')card.append(el('p','Accepted by Chatlyn; WhatsApp delivery is not verified here.','muted'));
+                if(x.status==='Review Required')card.append(el('p','Check Chatlyn and the activity log before any retry.','error'));
                 addReminderControls(card, x, r, ref, seq);
             }else{
                 [['Event time (MYT)','eventTimestamp'],['Template','templateName'],['Requested send time (MYT)','scheduledAt'],['Status','status'],['Performed by','performedBy'],['Message ID','messageId']].forEach(([l,k])=>addDetail(card,l,x[k]));
-                if(x.event==='Dry Run Rescheduled' && x.details){
+                if(['Dry Run Rescheduled','Beta Rescheduled'].includes(x.event) && x.details){
                     try{
                         const detail=typeof x.details==='string'?JSON.parse(x.details):x.details;
                         if(detail && typeof detail.previousScheduledAt==='string' && typeof detail.newScheduledAt==='string'){
