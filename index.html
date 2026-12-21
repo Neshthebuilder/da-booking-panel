@@ -1,446 +1,1233 @@
-// V4.1 automatic registration pilot; replaces Message_Operational.gs while stopped.
-// Install as a new file; existing synthetic/dry-run/beta records are not dispatched.
-// Shared app key and browser-reported staff attribution, NOT individual authentication.
-// Registry records browser-reported contact associations; it is NOT an independent allowlist.
-
-const OPS_SERVICE_ID = "OP-LIVE-V410";
-const OPS_REG_HEADERS = ["Chatlyn Contact ID","Booking Reference","Phone Number","Guest Name","Registered By","First Registered","Last Updated","Last Updated By","Source"];
-const OPS_TEMPLATE = "destination_asia_pickup_reminder";
-
-function opsConfig_() {
-  const p = PropertiesService.getScriptProperties();
-  const url = p.getProperty("SERVICE_REMINDER_HOOK_URL");
-  const apiKey = p.getProperty("SERVICE_REMINDER_API_KEY");
-  return {
-    enabled: p.getProperty("OPERATIONAL_SENDING_MODE") === "LIVE",
-    legacyStopped: (p.getProperty("MESSAGE_SENDING_MODE") || "STOPPED") === "STOPPED" &&
-      (p.getProperty("BETA_SENDING_MODE") || "STOPPED") === "STOPPED",
-    url, apiKey,
-    configured: /^https:\/\/app\.chatlyn\.com\/inboxmw\/webhooks\/incoming\/[^\s?#]+$/.test(url || "") &&
-      typeof apiKey === "string" && !!apiKey.trim()
-  };
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DA Operations Concierge</title><style>
+* {
+    box-sizing:border-box
 }
 
-function opsText_(value, max) {
-  if (typeof value !== "string") throw Error("Required text missing.");
-  const t = value.trim();
-  if (!t || t.length > max || /^[=+@-]/.test(t) || /[\u0000-\u001f]/.test(t))
-    throw Error("Invalid text field.");
-  return t;
+body {
+    margin:0;
+    font:14px Arial,sans-serif;
+    color:#243247;
+    background:#f5f7fa
 }
 
-function opsPhone_(value) {
-  return typeof value === "string" && /^\+[1-9]\d{7,14}$/.test(value.trim()) ? value.trim() : "";
+header {
+    background:#153449;
+    color:white;
+    padding:20px 16px
 }
 
-function opsRef_(value) {
-  const ref = opsText_(value, 30).toUpperCase();
-  if (!/^MYL[0-9]+$/.test(ref)) throw Error("Invalid booking reference.");
-  return ref;
+header h1 {
+    font-size:19px;
+    margin:0 0 5px
 }
 
-function opsRegistry_() {
-  const id = PropertiesService.getScriptProperties().getProperty("COMMUNICATION_SPREADSHEET_ID");
-  const sheet = SpreadsheetApp.openById(id).getSheetByName("Registered_Contacts");
-  if (!sheet) throw Error("Registered_Contacts not configured.");
-  const rows = sheet.getDataRange().getValues();
-  if (!OPS_REG_HEADERS.every((h,i)=>rows[0][i]===h)) throw Error("Registry headers invalid.");
-  const index = new Map();
-  rows.slice(1).forEach((r,i)=>{
-    if (r.every(v=>v==="")) return;
-    if (!dispatcherUuid_(r[0]) || !/^MYL[0-9]+$/.test(r[1]) || !opsPhone_(r[2]) ||
-        r[8]!=="Chatlyn context (unverified)") throw Error("Invalid registry row.");
-    const key=r[0]+"|"+r[1];
-    if(index.has(key)) throw Error("Duplicate registry contact/booking.");
-    index.set(key,{number:i+2,row:r});
-  });
-  return {sheet,index};
-}
-function opsApproved_() {
-  return new Set([...opsRegistry_().index.values()].map(x=>x.row[0]+"|"+x.row[1]+"|"+x.row[2]));
-}
-function initialiseOperationalContacts() {
-  const p=PropertiesService.getScriptProperties();
-  if (p.getProperty("OPERATIONAL_SENDING_MODE")==="LIVE") throw Error("Stop operational sending first.");
-  const ss=SpreadsheetApp.openById(p.getProperty("COMMUNICATION_SPREADSHEET_ID"));
-  let sh=ss.getSheetByName("Registered_Contacts");
-  if (!sh) {
-    sh=ss.insertSheet("Registered_Contacts");
-    sh.getRange("A:E").setNumberFormat("@");
-    sh.getRange("H:I").setNumberFormat("@");
-    sh.getRange(1,1,1,OPS_REG_HEADERS.length).setValues([OPS_REG_HEADERS]);
-    sh.setFrozenRows(1);
-  }
-  opsRegistry_();
-  Logger.log("Registered_Contacts ready. No manual entries required.");
-  Logger.log("No sending enabled. Existing Approved_Contacts retained.");
-}
-function opsScope_(request, approved) {
-  const bookingRef=opsRef_(request.bookingRef), phoneNumber=opsPhone_(request.phoneNumber);
-  const contactId=opsText_(request.contactId,150);
-  if (!phoneNumber || !dispatcherUuid_(contactId)) throw Error("Invalid recipient context.");
-  if(approved && !approved.has(contactId+"|"+bookingRef+"|"+phoneNumber))
-    throw Error("Recipient registration no longer matches.");
-  return {bookingRef,phoneNumber,contactId};
-}
-function opsRegister_(v) {
-  const {sheet,index}=opsRegistry_(),key=v.contactId+"|"+v.bookingRef,existing=index.get(key);
-  const now=new Date(Math.floor(Date.now()/1000)*1000);
-  const row=[v.contactId,v.bookingRef,"'"+v.phoneNumber,v.guestName,
-    existing?existing.row[4]:v.actor.name,existing?existing.row[5]:now,now,v.actor.name,"Chatlyn context (unverified)"];
-  if(existing) sheet.getRange(existing.number,1,1,row.length).setValues([row]);
-  else sheet.appendRow(row);
-  SpreadsheetApp.flush();
-  const saved=opsRegistry_().index.get(key);
-  if(!saved || saved.row[2]!==v.phoneNumber || saved.row[3]!==v.guestName || saved.row[7]!==v.actor.name)
-    throw Error("Contact registration requires review.");
+small,.muted {
+    color:#66758a
 }
 
-function opsActor_(request) {
-  const name=opsText_(request.staffName,150), id=opsText_(request.staffId,150);
-  if (!dispatcherUuid_(id)) throw Error("Staff ID missing or invalid.");
-  return {name,id};
+header small {
+    color:#c3d4df
 }
 
-function opsTime_(value) {
-  const m=String(value||"").trim().match(/^(\d{1,2}):(\d{2})(?::(00))?\s*(AM|PM)?$/i);
-  if (!m) throw Error("Pickup time requires review.");
-  let h=Number(m[1]), n=Number(m[2]);
-  if (h>23 || n>59 || (m[4]&&(h<1||h>12))) throw Error("Pickup time invalid.");
-  if(m[4]) h=h%12+(m[4].toUpperCase()==="PM"?12:0);
-  return String(h).padStart(2,"0")+":"+String(n).padStart(2,"0");
+main {
+    padding:12px;
+    max-width:650px;
+    margin:auto
 }
 
-function opsDate_(value) {
-  const t=String(value||"").trim();
-  let day=t;
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(day)){
-    const m=t.match(/^(\d{1,2})[ -]([A-Za-z]{3,9})[ -](\d{4})$/);
-    if(!m) throw Error("Service date invalid.");
-    const month=["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"].indexOf(m[2].slice(0,3).toLowerCase())+1;
-    if(!month) throw Error("Service date invalid.");
-    day=m[3]+"-"+String(month).padStart(2,"0")+"-"+String(m[1]).padStart(2,"0");
-  }
-  parseRescheduleTime_(day,"00:00");
-  return day;
+button,input,select {
+    font:inherit;
+    border:1px solid #cbd5df;
+    border-radius:7px;
+    padding:10px;
+    min-width:0
 }
 
-function opsFindService_(v, services) {
-  const match=services.some(s=>{
+input,select {
+    width:100%;
+    background:white
+}
+
+button {
+    cursor:pointer;
+    background:#153449;
+    color:white
+}
+
+button:disabled,input:disabled,select:disabled {
+    background:#edf0f3;
+    color:#87919d;
+    cursor:not-allowed;
+    border-color:#dce1e6
+}
+
+button.secondary {
+    background:white;
+    color:#153449
+}
+
+button.secondary:disabled {
+    color:#87919d;
+    background:#edf0f3
+}
+
+nav {
+    display:grid;
+    grid-template-columns:repeat(4,minmax(0,1fr));
+    gap:3px;
+    margin:14px 0
+}
+
+nav button {
+    background:transparent;
+    color:#66758a;
+    border:0;
+    border-radius:0;
+    padding:10px 1px;
+    font-size:11px;
+    overflow-wrap:anywhere
+}
+
+nav button[aria-selected=true] {
+    background:#e5edf3;
+    color:#153449;
+    border-bottom:3px solid #153449;
+    font-weight:bold
+}
+
+nav span {
+    display:block;
+    font-size:19px;
+    margin-bottom:5px
+}
+
+.card,details {
+    background:white;
+    border:1px solid #dce2e8;
+    border-radius:10px;
+    padding:13px;
+    margin:10px 0
+}
+
+.row {
+    display:flex;
+    gap:8px;
+    align-items:center
+}
+
+.row>* {
+    min-width:0
+}
+
+.grow {
+    flex:1
+}
+
+.pair {
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:8px
+}
+
+h2 {
+    font-size:17px;
+    margin:15px 0 10px
+}
+
+h3 {
+    font-size:14px;
+    margin:0 0 8px
+}
+
+label {
+    display:block;
+    font-size:12px;
+    font-weight:bold;
+    margin:12px 0 5px;
+    color:#66758a
+}
+
+p {
+    line-height:1.5;
+    margin:8px 0
+}
+
+summary {
+    cursor:pointer;
+    color:#153449;
+    line-height:1.5;
+    overflow-wrap:anywhere
+}
+
+summary small {
+    display:block;
+    margin-left:16px
+}
+
+details[open] summary {
+    border-bottom:1px solid #e4e8ed;
+    padding-bottom:10px;
+    margin-bottom:10px
+}
+
+.detail {
+    margin:8px 0;
+    overflow-wrap:anywhere
+}
+
+.detail strong {
+    color:#66758a
+}
+
+.full {
+    width:100%;
+    margin-top:8px
+}
+
+.tag {
+    font-size:10px;
+    border-radius:12px;
+    padding:5px 8px;
+    background:#e7ebef;
+    color:#596777;
+    white-space:nowrap
+}
+
+.dev {
+    background:#fff0ce;
+    color:#795719
+}
+
+.preview {
+    background:#e8e5dd;
+    padding:12px;
+    border-radius:10px
+}
+
+.bubble {
+    background:white;
+    border-radius:8px;
+    padding:12px;
+    white-space:pre-wrap;
+    overflow-wrap:anywhere;
+    line-height:1.5
+}
+
+.confirm {
+    text-align:center;
+    color:#008069;
+    border-top:1px solid #ddd;
+    padding-top:10px;
+    margin-top:10px
+}
+
+.notice {
+    background:#e9eef3;
+    padding:10px;
+    border-radius:7px;
+    font-size:12px;
+    line-height:1.5
+}
+
+.disabled-area {
+    color:#87919d
+}
+
+.disabled-area .bubble {
+    background:#edf0f3;
+    color:#87919d
+}
+
+fieldset {
+    border:0;
+    padding:0;
+    margin:0;
+    min-width:0
+}
+
+footer {
+    text-align:center;
+    padding:14px;
+    font-size:11px;
+    color:#66758a
+}
+
+[hidden] {
+    display:none!important
+}
+
+.success {
+    color:#18834b
+}
+
+.error {
+    color:#b42318
+}
+
+.cancel-confirmation {
+    margin-top:12px;
+    padding:12px;
+    border:1px solid #f1c5c2;
+    border-radius:7px;
+    background:#fff7f6;
+    overflow-wrap:anywhere
+}
+
+button.cancel-action:not(:disabled) {
+    color:#b42318;
+    border-color:#e5b5b1
+}
+
+button.cancel-confirm:not(:disabled) {
+    color:white;
+    background:#b42318;
+    border-color:#b42318
+}
+
+.reschedule-panel {
+    margin-top:12px;
+    padding:12px;
+    border:1px solid #cbd5df;
+    border-radius:7px;
+    background:#f5f8fb;
+    overflow-wrap:anywhere
+}
+
+.reschedule-panel .pair {
+    grid-template-columns:repeat(2,minmax(0,1fr))
+}
+
+.reschedule-panel .pair > * {
+    min-width:0
+}
+
+@media(max-width:350px) {
+    .reschedule-panel .timing-fields {
+        grid-template-columns:1fr
+    }
+}
+</style></head>
+<body>
+<header>
+<h1>◉ DESTINATION ASIA</h1>
+<small>Malaysia | Operations Concierge</small>
+</header>
+<main>
+<div class="notice">V4.1 · Automatic contact registration pilot</div>
+<div class="row" style="margin-top:12px">
+<input id="manualRef" placeholder="Enter MYL reference"  autocomplete="off">
+<button id="searchButton">Search</button>
+</div>
+<div class="card">
+<small>MYL BOOKING REFERENCE</small>
+<h2 id="bookingRef">Not assigned</h2>
+<div id="status" class="muted">Waiting for Chatlyn context</div>
+</div>
+<nav aria-label="Booking navigation" role="tablist">
+<button role="tab" data-tab="services" aria-selected="true">
+<span>▤</span>Services</button>
+<button role="tab" data-tab="messages" aria-selected="false">
+<span>✉</span>Messages</button>
+<button role="tab" data-tab="activity" aria-selected="false">
+<span>◷</span>Activity</button>
+<button role="tab" data-tab="supplier" aria-selected="false">
+<span>♧</span>Driver/Supplier</button>
+</nav>
+<section id="services" role="tabpanel">
+</section>
+<section id="messages" role="tabpanel" hidden>
+<h2>Schedule a message</h2>
+<label for="serviceSelect">1. Select booked service</label>
+<select id="serviceSelect">
+</select>
+<div class="card" id="selectedService">
+</div>
+<label for="guestService">2. Guest-facing service name</label>
+<select id="guestService" disabled>
+<option value="">Select service name</option>
+<option>Airport Arrival Transfer</option>
+<option>Departure Airport Transfer</option>
+<option>Overland Transfer</option>
+<option>Tour Pick-up</option>
+<option>Hotel Transfer</option>
+<option value="custom">Other — Custom service name</option>
+</select>
+<div id="customServiceArea" hidden>
+<label for="customService">Custom service name</label>
+<input id="customService" maxlength="150" placeholder="Enter guest-facing service name" autocomplete="off">
+</div>
+<p class="muted">Only changes the reminder wording, not the booking.</p>
+<label>Message template</label>
+<select aria-label="Message template">
+<option>Service pickup reminder · EN</option>
+</select>
+<label for="guest">Guest name</label>
+<input id="guest" >
+<label>Recipient</label>
+<div class="card" id="recipientCard">
+    <div id="recipientNumber" class="muted">Waiting for Chatlyn context</div>
+    <p id="recipientStatus" class="muted"></p>
+    <p id="recipientBookingWarning" class="error" hidden></p>
+    <button id="refreshContact" class="secondary full" type="button">Refresh contact details</button>
+</div>
+<h2>When to send</h2>
+<div class="pair">
+<button class="secondary" id="dayBefore">Day before · 6 PM</button>
+<button class="secondary" id="sameDay">Same day · 8 AM</button>
+</div>
+<div class="pair">
+<div>
+<label for="sendDate">Sending date</label>
+<input type="date" id="sendDate">
+</div>
+<div>
+<label for="sendTime">Sending time</label>
+<input type="time" id="sendTime">
+</div>
+</div>
+<p class="muted">Malaysia time (GMT+8)</p>
+<details open>
+<summary>Message preview</summary>
+<div class="preview">
+<div class="bubble" id="messagePreview">
+</div>
+<div class="confirm">Confirm the timing</div>
+</div>
+</details>
+<label><input type="checkbox" id="confirmRecipient" style="width:auto"> I have verified the booking, recipient and reminder details and authorise a WhatsApp reminder at the selected time.</label>
+<button id="scheduleButton" class="full" disabled>Schedule WhatsApp reminder</button>
+<p id="scheduleHint" class="muted"></p>
+<p id="scheduleResult" role="status" aria-live="polite" style="overflow-wrap:anywhere"></p>
+<p class="muted">Contacts are registered automatically when a reminder is scheduled. Verify the selected Chatlyn guest and MYL before confirming. Pilot use only.</p>
+<h2>Scheduled messages</h2>
+<button id="refreshMessages" class="secondary full" type="button">Refresh scheduled messages</button>
+<p id="cancelResult" role="status" aria-live="polite" style="overflow-wrap:anywhere"></p>
+<div id="messageHistory" aria-live="polite"></div>
+</section>
+<section id="activity" role="tabpanel" hidden>
+<h2>Booking activity</h2>
+<button id="refreshActivity" class="secondary full" type="button">Refresh activity</button>
+<div id="activityHistory" aria-live="polite"></div>
+</section>
+<section id="supplier" role="tabpanel" hidden>
+<div class="row">
+<h2 class="grow">Driver/Supplier</h2>
+<span class="tag dev">Under Development</span>
+</div>
+<div class="notice">Coming soon — operational reminders and service confirmations for drivers, guides and suppliers.</div>
+<fieldset disabled class="disabled-area">
+<label>Selected service</label>
+<select>
+<option>Select a service</option>
+</select>
+<label>Recipient type</label>
+<select>
+<option>Driver</option>
+<option>Supplier</option>
+<option>Guide</option>
+</select>
+<label>Driver / Supplier name</label>
+<select>
+<option>Select assigned provider</option>
+</select>
+<label>Contact number</label>
+<input placeholder="+60 XX XXX XXXX">
+<label>Message template</label>
+<select>
+<option>Select operational template</option>
+<option>Service assignment</option>
+<option>Service reminder</option>
+<option>Service amendment</option>
+<option>Service confirmation</option>
+</select>
+<label>Language</label>
+<select>
+<option>English</option>
+<option>Bahasa Malaysia</option>
+</select>
+<h2>When to send</h2>
+<div class="pair">
+<button>Day before · 6 PM</button>
+<button>2 hours before</button>
+</div>
+<div class="pair">
+<div>
+<label>Sending date</label>
+<input type="date">
+</div>
+<div>
+<label>Sending time</label>
+<input type="time">
+</div>
+</div>
+<p>Malaysia time (GMT+8)</p>
+<h2>Message preview</h2>
+<div class="preview">
+<div class="bubble">Hello [Driver/Supplier Name],
+
+This is a reminder of your upcoming service with Destination Asia Malaysia.
+
+Booking: [Booking Reference]
+Service: [Service Name]
+Date: [Service Date]
+Pick-up time: [Pick-up Time]
+Location: [Pick-up Location]
+Passengers: [Pax Count]
+
+Kindly confirm your availability for this service.</div>
+<button class="full">Confirm service</button>
+</div>
+<button class="full">Schedule reminder</button>
+<h2>Scheduled operational messages</h2>
+<div class="card">
+<p>No operational messages scheduled</p>
+<div class="pair">
+<button>Reschedule</button>
+<button>Cancel</button>
+</div>
+</div>
+</fieldset>
+</section>
+</main>
+<footer>DA Operations Concierge · V4.1 · Operational messaging</footer><script>
+const $=id=>document.getElementById(id);
+let activeServices=[];
+function tab(id){
+    document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===id)));
+    document.querySelectorAll('main section').forEach(s=>s.hidden=s.id!==id);
+    if(id==='messages'||id==='activity') loadHistory(id);
+}document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
+function el(tag,text,cls){
+    const e=document.createElement(tag);
+    e.textContent=text;
+    if(cls)e.className=cls;
+    return e
+}function addDetail(card,label,value){
+    if(value==null||String(value).trim()==='')return;
+    const d=el('div','','detail');
+    d.append(el('strong',label+': '),document.createTextNode(String(value)));
+    card.append(d)
+}function showServices(data){
+    activeServices=data.success&&Array.isArray(data.services)?data.services:[];
+    $('services').replaceChildren(el('h2','Booking services'));
+    $('serviceSelect').replaceChildren();
+    activeServices.forEach((s,i)=>{
+        const d=el('details','');
+        d.open=false;
+        const sum=el('summary',s.serviceName);
+        sum.append(el('small',s.serviceCategory+' · '+s.serviceDate+' · Pick-up '+s.pickupTime));
+        d.append(sum);
+        [['Date','serviceDate'],['Pickup','pickupTime'],['From','pickupLocation'],['To','dropoffLocation'],['Flight','flightNumber'],['Flight Time','flightTime'],['Type','serviceType'],['Adults','adults'],['Status','reviewStatus']].forEach(([l,k])=>addDetail(d,l,s[k]));
+        const b=el('button','Schedule reminder','full');
+        b.onclick=()=>{
+            $('serviceSelect').value=String(i);
+            resetGuestService();
+            preset(-1,'18:00');
+            renderPreview();
+            tab('messages')
+        };
+        const a=el('button','Amend service','full secondary');
+        a.disabled=true;
+        d.append(b,a);
+        $('services').append(d);
+        const o=el('option',[s.serviceCategory,s.serviceDate,s.pickupTime,s.pickupLocation].filter(Boolean).join(' · '));
+        o.value=i;
+        $('serviceSelect').append(o)
+    });
+    if(!activeServices.length)$('services').append(el('p','No services to display.'));
+    $('serviceSelect').disabled=!activeServices.length;
+    if(activeServices.length)$('serviceSelect').value='0';
+    resetGuestService();
+    renderPreview()
+}function selected(){
+    return activeServices[Number($('serviceSelect').value)]
+}function resetGuestService(){
+    const s=selected();
+    const names={
+        arrival:'Airport Arrival Transfer',departure:'Departure Airport Transfer',overland:'Overland Transfer',tour:'Tour Pick-up'
+    };
+    $('guestService').disabled=!s;
+    $('guestService').value=s?(names[String(s.serviceCategory||'').trim().toLowerCase()]||''):'';
+    $('customService').value='';
+    $('customServiceArea').hidden=true;
+} function guestServiceName(){
+    return $('guestService').value==='custom'?$('customService').value.trim():$('guestService').value;
+} function renderPreview(){
+    const s=selected(),name=guestServiceName();
+    const card=$('selectedService');
+    card.replaceChildren();
+    if(s){
+        card.append(el('h3','Original Travel Studio service'),el('p',s.serviceName));
+        [['Category','serviceCategory'],['Date','serviceDate'],['Pick-up time','pickupTime'],['Meeting point','pickupLocation'],['Destination','dropoffLocation'],['Flight','flightNumber'],['Review status','reviewStatus']].forEach(([l,k])=>addDetail(card,l,s[k]));
+    }else{
+        card.textContent='No service selected';
+    }$('messagePreview').textContent=s&&name?`Hello ${$('guest').value},\n\nThis is a friendly reminder of your upcoming service with Destination Asia:\n\n• Service: ${name}\n• Pick-up time: ${s.pickupTime}\n• Meeting point: ${s.pickupLocation}\n\nPlease be ready a few minutes before your pick-up time. If anything changes, simply reply to this message.\n\nDestination Asia Malaysia`:s?'Choose or enter a guest-facing service name.':'Select a service to preview the message.';
+    invalidateSchedule();
+} $('guestService').onchange=()=>{
+    $('customServiceArea').hidden=$('guestService').value!=='custom';
+    renderPreview();
+};
+$('customService').oninput=renderPreview;
+function preset(offset,time){
+    const s=selected();
+    if(!s)return;
+    const d=new Date(s.iso+'T12:00:00Z');
+    if(!Number.isFinite(d.getTime())){
+        $('sendDate').value='';
+        $('sendTime').value='';
+        invalidateSchedule();
+        return;
+    }d.setUTCDate(d.getUTCDate()+offset);
+    $('sendDate').value=d.toISOString().slice(0,10);
+    $('sendTime').value=time;
+    invalidateSchedule();
+}$('dayBefore').onclick=()=>preset(-1,'18:00');
+$('sameDay').onclick=()=>preset(0,'08:00');
+$('serviceSelect').onchange=()=>{
+    resetGuestService();
+    preset(-1,'18:00');
+    renderPreview()
+};
+$('guest').oninput=renderPreview;
+const API="https://script.google.com/macros/s/AKfycbygZPLwJxv9ghx4NDJeYrkJoxWKDtHhzOF0Ft_A3RLnbSru1hb1H7Rfi7bGgKGMGHFcvg/exec";
+const ORIGIN="https://web.chatlyn.com";
+let key="", generation=0, controller, contextSignature="";
+let recipientContext = null;
+
+function validPhone(value) {
+    if (typeof value !== 'string') return '';
+    const phone = value.trim().replace(/[\s().-]/g, '');
+    return /^\+[1-9]\d{7,14}$/.test(phone) ? phone : '';
+}
+
+function getRecipient(contact, conversation, ref) {
+    const identifiers = Array.isArray(contact.identifiers) ? contact.identifiers : [];
+    const phones = [...new Set([contact.phone, ...identifiers
+        .filter(item => item && item.type === 'phone')
+        .map(item => item.value)].map(validPhone).filter(Boolean))];
+    return {
+        contactId: contact.id || '',
+        conversationId: conversation.id || '',
+        bookingRef: ref,
+        phone: phones.length === 1 ? phones[0] : '',
+        multiple: phones.length > 1
+    };
+}
+
+function renderRecipient(ref) {
+    const r = recipientContext;
+    const number = $('recipientNumber');
+    const status = $('recipientStatus');
+    const warning = $('recipientBookingWarning');
+    number.textContent = r?.phone || 'Contact number unavailable';
+    number.className = r?.phone ? 'success' : 'muted';
+    status.textContent = !r ? 'Waiting for Chatlyn context.' : r.multiple
+        ? 'Multiple numbers found. Verify the intended WhatsApp number in Chatlyn.'
+        : r.phone ? 'Retrieved from Chatlyn. Confirm this number is WhatsApp-enabled.'
+        : 'Please obtain the guest’s international WhatsApp number and update the Chatlyn contact card.';
+    warning.hidden = !r || (!!r.bookingRef && ref === r.bookingRef);
+    warning.textContent = warning.hidden ? '' : 'Booking is not matched to the assigned contact reference. Verify in Chatlyn before scheduling.';
+}
+function clearServices(){
+    showServices({
+        success:false
+    });
+    $('sendDate').value='';
+    $('sendTime').value='';
+    invalidateSchedule();
+} function isoDate(value){
+    const v=String(value||'').trim();
+    if(/^\d{4}-\d{2}-\d{2}$/.test(v))return v;
+    const m=v.match(/^(\d{1,2})[ -]([A-Za-z]{3,9})[ -](\d{4})$/);
+    if(!m)return '';
+    const month=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(m[2].slice(0,3).toLowerCase())+1;
+    if(!month)return '';
+    const d=new Date(Date.UTC(+m[3],month-1,+m[1]));
+    return d.getUTCDate()===+m[1]?d.toISOString().slice(0,10):'';
+} async function lookupBooking(ref){
+    const r=String(ref||'').trim().toUpperCase();
+    resetHistory();
+    const seq=++generation;
+    if(controller)controller.abort();
+    clearServices();
+    tab('services');
+    $('manualRef').value=r;
+    $('bookingRef').textContent=r||'Not assigned';
+    renderRecipient(r);
+    if(!key){
+        $('status').textContent='Open inside Chatlyn and wait for context.';
+        return;
+    }  if(!/^MYL[0-9]+$/.test(r)){
+        $('status').textContent=r?'Invalid MYL reference.':'Enter a MYL booking reference.';
+        return;
+    }  $('status').textContent='Loading booking…';
+    controller=new AbortController();
+    const local=controller;
+    const timeout=setTimeout(()=>local.abort(),20000);
     try{
-      return String(s.bookingRef).trim().toUpperCase()===v.bookingRef &&
-        String(s.serviceName).trim()===v.originalServiceName &&
-        String(s.serviceCategory).trim().toLowerCase()===v.serviceCategory.toLowerCase() &&
-        opsDate_(s.serviceDate)===v.serviceDate &&
-        opsTime_(s.pickupTime)===opsTime_(v.pickupTime) &&
-        String(s.pickupLocation).trim()===v.meetingPoint;
-    }catch(_){return false;}
-  });
-  if(!match) throw Error("Service details no longer match Bookings. Refresh and review.");
-}
-
-function opsValidateSchedule_(request, approved) {
-  if(request.confirmLive!==true) throw Error("Live sending requires explicit confirmation.");
-  const v=opsScope_(request,null);
-  const actor=opsActor_(request);
-  v.actor=actor;
-  v.guestName=opsText_(request.guestName,150);
-  v.conversationId=opsText_(request.conversationId,150);
-  v.originalServiceName=opsText_(request.originalServiceName,500);
-  v.guestServiceName=opsText_(request.guestServiceName,150);
-  v.serviceCategory=opsText_(request.serviceCategory,50);
-  if(!["arrival","departure","tour","overland"].includes(v.serviceCategory.toLowerCase())) throw Error("Service category not supported.");
-  v.serviceDate=opsDate_(request.serviceDate);
-  v.pickupTime=opsTime_(request.pickupTime);
-  v.meetingPoint=opsText_(request.meetingPoint,500);
-  v.scheduledAt=parseRescheduleTime_(request.sendDate,request.sendTime);
-  v.templateName=OPS_TEMPLATE; v.language="EN";
-  if(request.templateName!==OPS_TEMPLATE||request.language!=="EN") throw Error("Unsupported template.");
-  if(v.scheduledAt<=new Date()||v.scheduledAt>=parseRescheduleTime_(v.serviceDate,v.pickupTime)) throw Error("Sending time must precede pickup and be in future.");
-  return v;
-}
-
-function opsHash_(row) {
-  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
-    JSON.stringify(row.slice(0,16).concat([row[17],row[18]])),Utilities.Charset.UTF_8)
-    .map(x=>((x+256)%256).toString(16).padStart(2,"0")).join("");
-}
-
-function opsAudit_(log,row,event,status,actor,details,at) {
-  const id=Utilities.getUuid();
-  log.appendRow([id,row[0],row[1],row[2],event,row[10],row[15],at,status,
-    actor.name,"",JSON.stringify({...details,staffId:actor.id||"",attribution:actor.id?"Chatlyn context; not independently authenticated":"System"})]);
-  SpreadsheetApp.flush();
-  const matches=log.getDataRange().getValues().slice(1).filter(e=>e[0]===id);
-  if(matches.length!==1||matches[0][1]!==row[0]||matches[0][4]!==event||matches[0][8]!==status)
-    throw Error("Activity audit requires review.");
-}
-
-function opsAuditValid_(row,logs) {
-  const history=logs.slice(1).filter(e=>e[1]===row[0]);
-  if(!history.length) return false;
-  let hash="", schedule="";
-  const ids=new Set();
-  for(let i=0;i<history.length;i++){
-    const e=history[i];
-    if(!e[0]||ids.has(e[0])||e[2]!==row[1]||e[3]!==OPS_SERVICE_ID||
-       e[5]!==row[10]||e[8]!=="Scheduled"||!(e[6] instanceof Date)) return false;
-    ids.add(e[0]);
-    let d;try{d=JSON.parse(e[11]);}catch(_){return false;}
-    if(!d||! /^[a-f0-9]{64}$/.test(d.hash||"")||!dispatcherUuid_(d.staffId))return false;
-    const when=rescheduleMYT_(e[6]);
-    if(i===0){
-      if(e[4]!=="Message Scheduled"||d.scheduledAt!==when||e[9]!==row[17])return false;
-    } else if(e[4]!=="Message Rescheduled"||d.previousHash!==hash||d.previousScheduledAt!==schedule||d.newScheduledAt!==when)return false;
-    hash=d.hash;schedule=when;
-  }
-  return hash===opsHash_(row)&&schedule===rescheduleMYT_(row[15]);
-}
-
-function opsCheckedRow_(row,logs,approved) {
-  if(!dispatcherUuid_(row[0])||row[2]!==OPS_SERVICE_ID||row[16]!=="Scheduled"||
-     row[20]!==0||row[21]!==""||row[22]!==""||row[10]!==OPS_TEMPLATE||row[11]!=="EN"||
-     !(row[15] instanceof Date)||![13,14].every(i=>row[i] instanceof Date&&row[i].getTime()===row[15].getTime()))
-    throw Error("Reminder is not eligible.");
-  opsScope_({bookingRef:row[1],phoneNumber:row[8],contactId:row[5]},approved);
-  const p=JSON.parse(row[12]),v=rescheduleFingerprintInput_(row,p,row[15]);
-  if(!p||p.phone_number!==row[8]||p.booking_ref!==row[1]||p.guest_name!==row[7]||
-    p.service_date!==rescheduleMYT_(row[4]).slice(0,10)||
-    p.scheduling_fingerprint!==generateSchedulingFingerprint_(v)||!opsAuditValid_(row,logs))
-      throw Error("Payload or activity audit mismatch.");
-  const pickup=parseRescheduleTime_(p.service_date,opsTime_(p.pickup_time));
-  if(row[15]>=pickup)throw Error("Sending time invalid.");
-  return {payload:p,pickup,service:v};
-}
-
-function opsResult_(row,duplicate) {
-  return {success:true,messageId:row[0],status:row[16],duplicate:!!duplicate,scheduledAt:rescheduleMYT_(row[15])};
-}
-function opsRunning_(){
-  const c=opsConfig_();
-  if(!c.enabled||!c.legacyStopped||!c.configured)throw Error("Operational sending is stopped or not configured.");
-  return c;
-}
-function opsFingerprintConflict_(rows,fingerprint,exclude){
-  return rows.slice(1).find(r=>r[2]===OPS_SERVICE_ID&&r[0]!==exclude&&r[16]!=="Cancelled"&&JSON.parse(r[12]).scheduling_fingerprint===fingerprint);
-}
-
-function scheduleOperationalMessage_(request) {
-  const lock=LockService.getScriptLock();lock.waitLock(30000);
-  try {
-    opsRunning_();
-    const v=opsValidateSchedule_(request,null);
-    opsFindService_(v,getBookingServices(v.bookingRef));
-    const {queue,log,rows,logs}=rescheduleSheets_();
-    const fingerprint=generateSchedulingFingerprint_(v);
-    const duplicate=opsFingerprintConflict_(rows,fingerprint,"");
-    if(duplicate){
-      if(duplicate[16]==="Scheduled")opsCheckedRow_(duplicate,logs,opsApproved_());
-      return opsResult_(duplicate,true);
+        const response=await fetch(API,{
+            method:'POST',headers:{
+                'Content-Type':'text/plain;charset=UTF-8'
+            },credentials:'omit',cache:'no-store',signal:local.signal,body:JSON.stringify({
+                action:'getBookingServices',appKey:key,bookingRef:r
+            })
+        });
+        const result=await response.json();
+        if(seq!==generation)return;
+        if(!response.ok||result.success!==true||result.bookingRef!==r||!Array.isArray(result.services)||result.count!==result.services.length||result.services.some(s=>!s||s.bookingRef!==r)){
+            throw Error('Lookup rejected');
+        }const services=result.services.map(s=>({
+            ...s,iso:isoDate(s.serviceDate)
+        }));
+        showServices({
+            success:true,services
+        });
+        $('status').textContent=services.length+' services found.';
+    }  catch(e){
+        if(seq===generation){
+            clearServices();
+            $('status').textContent='Lookup failed or access denied. Please retry.';
+        }
+    }  finally{
+        clearTimeout(timeout);
     }
-    const id=Utilities.getUuid(),now=new Date(Math.floor(Date.now()/1000)*1000),when=v.scheduledAt;
-    if(when<=now)throw Error("Sending time already passed.");
-    opsRegister_(v);
-    const approved=opsApproved_();
-    const payload={phone_number:v.phoneNumber,guest_name:v.guestName,booking_ref:v.bookingRef,
-      service_name:v.guestServiceName,original_service_name:v.originalServiceName,service_date:v.serviceDate,
-      pickup_time:v.pickupTime,meeting_point:v.meetingPoint,scheduling_fingerprint:fingerprint};
-    const row=[id,v.bookingRef,OPS_SERVICE_ID,v.serviceCategory,new Date(v.serviceDate+"T00:00:00+08:00"),
-      v.contactId,v.conversationId,v.guestName,"'"+v.phoneNumber,"",OPS_TEMPLATE,"EN",JSON.stringify(payload),
-      when,when,when,"Scheduled",v.actor.name,now,now,0,"","",""];
-    queue.appendRow(row);SpreadsheetApp.flush();
-    const saved=dispatcherLocate_(queue,id).row;row[8]=v.phoneNumber;
-    if(JSON.stringify(saved.slice(0,18))!==JSON.stringify(row.slice(0,18))||saved[20]!==0)throw Error("Queue write unconfirmed.");
-    opsAudit_(log,saved,"Message Scheduled","Scheduled",v.actor,{hash:opsHash_(saved),scheduledAt:rescheduleMYT_(when)},now);
-    opsCheckedRow_(saved,log.getDataRange().getValues(),approved);
-    return opsResult_(saved,false);
-  }finally{lock.releaseLock();}
-}
-
-function opsOwned_(request,row,approved) {
-  const scope=opsScope_(request,approved);
-  if(row[2]!==OPS_SERVICE_ID||row[1]!==scope.bookingRef||row[5]!==scope.contactId||row[8]!==scope.phoneNumber)
-    throw Error("Reminder does not match the selected contact.");
-  return opsActor_(request);
-}
-function cancelOperationalMessage_(request) {
-  if(request.confirmCancellation!==true||!dispatcherUuid_(request.messageId))throw Error("Cancellation not confirmed.");
-  const lock=LockService.getScriptLock();lock.waitLock(30000);
-  try{
-    const approved=opsApproved_(),{queue,log,logs}=rescheduleSheets_();
-    const t=dispatcherLocate_(queue,request.messageId),row=t.row,actor=opsOwned_(request,row,approved);
-    if(row[16]==="Cancelled"&&logs.slice(1).some(e=>e[1]===row[0]&&e[4]==="Message Cancelled"&&e[8]==="Cancelled"))
-      return opsResult_(row,true);
-    opsCheckedRow_(row,logs,approved);
-    const now=new Date();
-    queue.getRange(t.number,17).setValue("Cancelled");queue.getRange(t.number,20).setValue(now);SpreadsheetApp.flush();
-    const saved=dispatcherLocate_(queue,row[0]).row;
-    if(saved[16]!=="Cancelled"||saved[20]!==0||opsHash_(saved)!==opsHash_(row))throw Error("Cancellation requires review.");
-    opsAudit_(log,saved,"Message Cancelled","Cancelled",actor,{},now);
-    return opsResult_(saved,false);
-  }finally{lock.releaseLock();}
-}
-
-function rescheduleOperationalMessage_(request) {
-  if(request.confirmRescheduling!==true||!dispatcherUuid_(request.messageId))throw Error("Rescheduling not confirmed.");
-  const expected=String(request.expectedScheduledAt||"");
-  if(!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00$/.test(expected))throw Error("Original schedule invalid.");
-  const old=parseRescheduleTime_(expected.slice(0,10),expected.slice(11,16));
-  const revised=parseRescheduleTime_(request.sendDate,request.sendTime);
-  const lock=LockService.getScriptLock();lock.waitLock(30000);
-  try{
-    opsRunning_();
-    const approved=opsApproved_(),{queue,log,rows,logs}=rescheduleSheets_();
-    const t=dispatcherLocate_(queue,request.messageId),row=t.row,actor=opsOwned_(request,row,approved);
-    const {payload,pickup,service}=opsCheckedRow_(row,logs,approved);
-    if(revised<=new Date()||revised>=pickup||old.getTime()===revised.getTime())throw Error("Revised time invalid.");
-    if(row[15].getTime()!==old.getTime()){
-      const e=logs.slice(1).filter(x=>x[1]===row[0]).pop(),d=JSON.parse(e[11]);
-      if(row[15].getTime()===revised.getTime()&&e[4]==="Message Rescheduled"&&d.previousScheduledAt===expected&&d.newScheduledAt===rescheduleMYT_(revised))return opsResult_(row,true);
-      throw Error("Original schedule changed. Refresh.");
+} $('searchButton').onclick=()=>lookupBooking($('manualRef').value);
+$('manualRef').onkeydown=e=>{
+    if(e.key==='Enter')lookupBooking($('manualRef').value)
+};
+// Use Chatlyn contact details, not the Travel Studio passenger name.
+function getGuestName(contact) {
+    const clean = value => typeof value === 'string' ? value.trim() : '';
+    const first = clean(contact.firstName) || clean(contact.first_name);
+    const last = clean(contact.lastName) || clean(contact.last_name);
+    return [first, last].filter(Boolean).join(' ') || clean(contact.name) || clean(contact.displayName) || clean(contact.display_name);
+}  window.addEventListener('message',e=>{
+    if(window.parent===window||e.source!==window.parent||e.origin!==ORIGIN)return;
+    const m=e.data;
+    if(m?.source!=='chatlyn'||m.event!=='context'||String(m.version)!=='1')return;
+    const c=m.data?.contact||{
+    },a=c.customAttributes||{
+    };
+    const k=m.data?.app?.key;
+    const ref=String(a.myl_booking_ref||a.booking_ref||'').trim().toUpperCase();
+    const nextRecipient = getRecipient(c, m.data?.conversation || {}, ref);
+    const staff = m.data?.user || {};
+    nextRecipient.staffName = typeof staff.name === 'string' ? staff.name.trim() : '';
+    nextRecipient.staffId = typeof staff.id === 'string' ? staff.id : '';
+    const signature=JSON.stringify([nextRecipient,getGuestName(c)]);
+    if(signature===contextSignature&&key===k)return;
+    contextSignature=signature;
+    key=typeof k==='string'?k:'';
+    recipientContext = key ? nextRecipient : null;
+    $('guest').value = key ? getGuestName(c) : '';
+    renderRecipient(ref);
+    lookupBooking(ref);
+});
+$('refreshContact').onclick = () => {
+    invalidateSchedule();
+    resetHistory();
+    contextSignature='';
+    recipientContext=null;
+    renderRecipient($('bookingRef').textContent);
+    updateSchedule();
+    if (window.parent !== window) {
+        window.parent.postMessage({source:'chatlyn-app',event:'refresh'}, ORIGIN);
     }
-    const fingerprint=generateSchedulingFingerprint_(rescheduleFingerprintInput_(row,payload,revised));
-    if(opsFingerprintConflict_(rows,fingerprint,row[0]))throw Error("Duplicate reminder.");
-    const updated=JSON.stringify({...payload,scheduling_fingerprint:fingerprint}),now=new Date();
-    queue.getRange(t.number,13,1,4).setValues([[updated,revised,revised,revised]]);queue.getRange(t.number,20).setValue(now);SpreadsheetApp.flush();
-    const saved=dispatcherLocate_(queue,row[0]).row,desired=row.slice();
-    desired[12]=updated;desired[13]=desired[14]=desired[15]=revised;
-    if(opsHash_(desired)!==opsHash_(saved)||saved[16]!=="Scheduled"||saved[20]!==0)throw Error("Rescheduling requires review.");
-    opsAudit_(log,saved,"Message Rescheduled","Scheduled",actor,{previousHash:opsHash_(row),hash:opsHash_(saved),
-      previousScheduledAt:expected,newScheduledAt:rescheduleMYT_(revised)},now);
-    opsCheckedRow_(saved,log.getDataRange().getValues(),approved);
-    return opsResult_(saved,false);
-  }finally{lock.releaseLock();}
+};
+let schedulingBusy=false;
+let scheduleRevision=0;
+function schedulingRequest(){
+    const s=selected(), r=recipientContext;
+    const ref=$('bookingRef').textContent;
+    if(!key||!s||!r||!r.phone||r.multiple||!r.contactId||!r.conversationId||r.bookingRef!==ref||s.bookingRef!==ref||!/^MYL[0-9]+$/.test(ref)) throw Error('Select a service with a verified matching Chatlyn contact.');
+    if(!r.staffName||!/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(r.staffId)) throw Error('Chatlyn staff details unavailable. Refresh the contact.');
+    const date=$('sendDate').value,time=$('sendTime').value;
+    const validDate=v=>/^\d{4}-\d{2}-\d{2}$/.test(v||'')&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+    if(!validDate(s.iso)||!validDate(date)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)||Date.parse(date+'T'+time+':00+08:00')<=Date.now()||date>s.iso) throw Error('Choose a valid future sending time on or before the service date.');
+    // The beta backend checks the pickup time even for earlier-day reminders.
+    const pickup=reminderClock(s.pickupTime);
+    if(!pickup||!pickup.endsWith(':00')) throw Error('Scheduling requires a valid pickup time to the minute.');
+    if(date===s.iso && time+':00'>=pickup) throw Error('Reminder must precede pickup.');
+    const pickupText=String(s.pickupTime||'').trim();
+    const betaPickup=/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i.test(pickupText)
+        ? pickupText : pickup.slice(0,5);
+    const text=(v,max)=>{const t=String(v??'').trim();if(!t||t.length>max||/^[=+@-]/.test(t))throw Error('Complete all reminder fields with valid text.');return t;};
+    const category=text(s.serviceCategory,50);
+    if(!['arrival','departure','tour','overland'].includes(category.toLowerCase()))throw Error('Unsupported service category.');
+    return {action:'scheduleOperationalMessage',staffName:r.staffName,staffId:r.staffId,confirmLive:$('confirmRecipient').checked,appKey:key,bookingRef:ref,phoneNumber:r.phone,guestName:text($('guest').value,150),contactId:text(r.contactId,150),conversationId:text(r.conversationId,150),originalServiceName:text(s.serviceName,500),guestServiceName:text(guestServiceName(),150),serviceCategory:category,serviceDate:s.iso,pickupTime:text(betaPickup,30),meetingPoint:text(s.pickupLocation,500),sendDate:date,sendTime:time,templateName:'destination_asia_pickup_reminder',language:'EN'};
 }
-
-function opsReview_(queue,log,row,reason){
-  const target=dispatcherLocate_(queue,row[0]);
-  if(JSON.stringify(row)!==JSON.stringify(target.row))throw Error("Review target changed.");
-  const now=new Date();
-  queue.getRange(target.number,17).setValue("Review Required");queue.getRange(target.number,20).setValue(now);
-  queue.getRange(target.number,24).setValue(reason);SpreadsheetApp.flush();
-  opsAudit_(log,row,"Review Required","Review Required",{name:"Scheduling Engine",id:""},{reason},now);
+function updateSchedule(){
+    let hint='';
+    try{schedulingRequest();if(!$('confirmRecipient').checked)hint='Confirm the reminder details first.';}catch(e){hint=e.message;}
+    $('scheduleButton').disabled=schedulingBusy||!!hint;
+    $('scheduleHint').textContent=schedulingBusy?'Submitting WhatsApp reminder…':hint;
 }
-
-function opsSendOne_(id) {
-  const cfg=opsRunning_(),{queue,log,logs}=rescheduleSheets_(),row=dispatcherLocate_(queue,id).row;
-  if(row[2]!==OPS_SERVICE_ID||!["Scheduled","Processing"].includes(row[16]))return;
-  if(row[16]==="Processing"){opsReview_(queue,log,row,"Previous dispatch uncertain. Check Chatlyn Activity.");return;}
-  if(row[15] instanceof Date && row[15]>new Date())return;
-  let checked;
-  try{
-    checked=opsCheckedRow_(row,logs,opsApproved_());
-  }catch(_){opsReview_(queue,log,row,"Recipient or audit no longer matches. Review manually.");return;}
-  const now=new Date();
-  if(now-row[15]>300000||now>=checked.pickup){opsReview_(queue,log,row,"Sending window expired.");return;}
-  const t=dispatcherLocate_(queue,id);
-  if(JSON.stringify(t.row)!==JSON.stringify(row))return;
-  queue.getRange(t.number,17).setValue("Processing");queue.getRange(t.number,20,1,3).setValues([[now,1,now]]);
-  SpreadsheetApp.flush();
-  const claimed=dispatcherLocate_(queue,id).row;
-  if(claimed[16]!=="Processing"||claimed[20]!==1||opsHash_(claimed)!==opsHash_(row)||!(claimed[21] instanceof Date))
-    throw Error("Dispatch claim unconfirmed.");
-  const actor={name:"Scheduling Engine",id:""};
-  opsAudit_(log,row,"Dispatch Claimed","Processing",actor,{},now);
-  let outcome={status:"Review Required",details:"Sending stopped, approval changed or sending window expired."};
-  const latest=opsConfig_();
-  if(latest.enabled&&latest.legacyStopped&&latest.configured&&latest.url===cfg.url&&latest.apiKey===cfg.apiKey&&
-     Date.now()-row[15].getTime()<=300000&&Date.now()<checked.pickup.getTime()&&opsApproved_().has(row[5]+"|"+row[1]+"|"+row[8])){
-    if(JSON.stringify(dispatcherLocate_(queue,id).row)!==JSON.stringify(claimed))throw Error("Claim changed.");
-    const p=checked.payload;
+function invalidateSchedule(){
+    scheduleRevision++;
+    $('confirmRecipient').checked=false;
+    $('scheduleResult').textContent='';
+    updateSchedule();
+}
+$('confirmRecipient').onchange=updateSchedule;
+$('sendDate').oninput=invalidateSchedule;
+$('sendTime').oninput=invalidateSchedule;
+$('scheduleButton').onclick=async()=>{
+    if(schedulingBusy||!$('confirmRecipient').checked)return;
+    let request;
+    try{request=schedulingRequest();}catch(e){updateSchedule();return;}
+    const revision=scheduleRevision;
+    schedulingBusy=true;updateSchedule();
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),45000);
     try{
-      const response=UrlFetchApp.fetch(cfg.url,{method:"post",contentType:"application/json",
-        headers:{"x-api-key":cfg.apiKey,"Idempotency-Key":id},payload:JSON.stringify({
-          phone_number:row[8],guest_name:p.guest_name,booking_ref:p.booking_ref,service_name:p.service_name,
-          service_date:Utilities.formatDate(checked.pickup,"Asia/Kuala_Lumpur","dd MMMM yyyy"),pickup_time:p.pickup_time,meeting_point:p.meeting_point}),
-        muteHttpExceptions:true,followRedirects:false});
-      outcome=classifyDispatcherResponse_(response.getResponseCode(),response.getContentText());
-    }catch(_){outcome={status:"Review Required",details:"Request outcome uncertain. Check Chatlyn; no automatic retry."};}
-  }
-  const final=dispatcherLocate_(queue,id);
-  if(JSON.stringify(final.row)!==JSON.stringify(claimed))throw Error("Dispatch outcome requires review.");
-  const ended=new Date();
-  queue.getRange(final.number,17).setValue(outcome.status);queue.getRange(final.number,20).setValue(ended);
-  queue.getRange(final.number,24).setValue(outcome.status==="Sent"?"":outcome.details);SpreadsheetApp.flush();
-  const saved=dispatcherLocate_(queue,id).row;
-  if(saved[16]!==outcome.status||saved[20]!==1)throw Error("Outcome unconfirmed.");
-  opsAudit_(log,row,"Sending Result",outcome.status,actor,{result:outcome.details},ended);
+        const response=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',cache:'no-store',signal:controller.signal,body:JSON.stringify(request)});
+        const result=await response.json();
+        if(revision!==scheduleRevision)return;
+        if(!response.ok||result.success!==true||!messageIdPattern.test(result.messageId||'')||!['Scheduled','Processing','Sent','Review Required'].includes(result.status)||(!result.duplicate&&(result.status!=='Scheduled'||result.scheduledAt!==request.sendDate+' '+request.sendTime+':00')))throw Error('Request rejected or requires review.');
+        $('scheduleResult').className='success';
+        $('scheduleResult').textContent=(result.duplicate?'Existing reminder found. Status: '+result.status+'. Check history before retrying.':'Reminder scheduled for '+result.scheduledAt+' MYT.')+' Message ID: '+result.messageId;
+        loadHistory('messages');
+        loadHistory('activity');
+    }catch(e){
+        if(revision===scheduleRevision){$('scheduleResult').className='error';$('scheduleResult').textContent='Request rejected or outcome unconfirmed. Check Message_Queue before retrying. Check the Chatlyn booking and contact details, and that the dispatcher is enabled.';}
+    }finally{clearTimeout(timeout);schedulingBusy=false;$('confirmRecipient').checked=false;updateSchedule();}
+};
+
+// V4.1: operational reminder actions; historical test records are read-only.
+// The backend remains responsible for test recipient and ownership checks.
+const historyRequests={messages:null,activity:null};
+const historyTargets={messages:'messageHistory',activity:'activityHistory'};
+
+const pendingReminderActions = new Set();
+const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function cancellationEligible(record) {
+    return record.serviceId === 'OP-LIVE-V410' && record.status === 'Scheduled' &&
+        (record.attemptCount === 0 || record.attemptCount === '0') &&
+        typeof record.messageId === 'string' &&
+        messageIdPattern.test(record.messageId);
 }
 
-function processOperationalMessages(){
-  const cfg=opsConfig_();if(!cfg.enabled||!cfg.configured||!cfg.legacyStopped)return;
-  const lock=LockService.getScriptLock();if(!lock.tryLock(5000))return;
-  try{
-    const now=Date.now(),{rows}=rescheduleSheets_();
-    const due=rows.slice(1).filter(r=>r[2]===OPS_SERVICE_ID&&
-      (r[16]==="Processing"||(r[16]==="Scheduled"&&(!(r[15] instanceof Date)||r[15].getTime()<=now))))
-      .sort((a,b)=>Number(a[15])-Number(b[15])).slice(0,5);
-    for(const r of due){
-      if(!opsConfig_().enabled)break;
-      try{opsSendOne_(r[0]);}catch(_){Logger.log("Operational record requires review: "+r[0]);}
+function cancellationStatus(message, type = '') {
+    const status = $('cancelResult');
+    status.textContent = message;
+    status.className = type;
+}
+
+
+// History timestamps are in Malaysia time. Do not interpret them in the
+// browser's timezone or guess ambiguous numeric dates.
+function reminderDate(value) {
+    const raw = String(value || '').trim();
+    const numeric = raw.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);
+    let date = isoDate(raw);
+    if (!date && numeric) {
+        const a = Number(numeric[1]), b = Number(numeric[2]);
+        if (a > 12 && b <= 12) {
+            date = numeric[3] + '-' + String(b).padStart(2,'0') + '-' + String(a).padStart(2,'0');
+        } else if (b > 12 && a <= 12) {
+            date = numeric[3] + '-' + String(a).padStart(2,'0') + '-' + String(b).padStart(2,'0');
+        } else if (a === b) {
+            date = numeric[3] + '-' + String(a).padStart(2,'0') + '-' + String(b).padStart(2,'0');
+        }
     }
-  }finally{lock.releaseLock();}
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
+    const d = new Date(date + 'T00:00:00Z');
+    return Number.isFinite(d.getTime()) &&
+        d.toISOString().slice(0,10) === date ? date : '';
 }
 
-function getOperationalMessages_(request){
-  const scope=opsScope_(request,null),{rows}=rescheduleSheets_();
-  const registered=opsApproved_().has(scope.contactId+"|"+scope.bookingRef+"|"+scope.phoneNumber);
-  // Only show historical records for an existing exact contact/booking/phone association.
-  // The old allowlist is used solely for previously existing records, never new dispatch.
-  let legacy=false;
-  const oldSheet=SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty("COMMUNICATION_SPREADSHEET_ID")).getSheetByName("Approved_Contacts");
-  if(oldSheet) legacy=oldSheet.getDataRange().getDisplayValues().slice(1).some(r=>r[0]===scope.bookingRef&&r[1]===scope.phoneNumber);
-  if(!registered&&!legacy) return {success:true,bookingRef:scope.bookingRef,count:0,messages:[]};
-  const messages=rows.slice(1).filter(r=>r[1]===scope.bookingRef&&r[5]===scope.contactId&&r[8]===scope.phoneNumber&&(registered||r[2]!==OPS_SERVICE_ID))
-    .map(r=>{
-      const p=JSON.parse(r[12]);
-      if(!p||p.booking_ref!==r[1]||p.phone_number!==r[8])throw Error("History payload mismatch.");
-      return {messageId:r[0],bookingRef:r[1],serviceId:r[2],serviceCategory:r[3],
-        serviceDate:rescheduleMYT_(r[4]).slice(0,10),originalServiceName:p.original_service_name||"",guestServiceName:p.service_name||"",
-        guestName:r[7],pickupTime:p.pickup_time||"",meetingPoint:p.meeting_point||"",scheduledAt:rescheduleMYT_(r[15]),
-        status:r[16],createdBy:r[17],createdAt:rescheduleMYT_(r[18]),attemptCount:r[20]};
-    }).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
-  return {success:true,bookingRef:scope.bookingRef,count:messages.length,messages};
-}
-function getOperationalActivity_(request){
-  const history=getOperationalMessages_(request),ids=new Set(history.messages.map(m=>m.messageId)),{logs}=rescheduleSheets_();
-  const activity=logs.slice(1).filter(r=>ids.has(r[1])&&r[2]===history.bookingRef).map(r=>{
-    let details={};try{const d=JSON.parse(r[11]);if(d&&d.previousScheduledAt&&d.newScheduledAt)details={previousScheduledAt:d.previousScheduledAt,newScheduledAt:d.newScheduledAt};}catch(_){}
-    return {logId:r[0],messageId:r[1],bookingRef:r[2],event:r[4],templateName:r[5],
-      scheduledAt:r[6] instanceof Date?rescheduleMYT_(r[6]):"",eventTimestamp:rescheduleMYT_(r[7]),status:r[8],performedBy:r[9],details};
-  }).sort((a,b)=>b.eventTimestamp.localeCompare(a.eventTimestamp));
-  return {success:true,bookingRef:history.bookingRef,count:activity.length,activity};
+function reminderClock(value) {
+    const m = String(value || '').trim()
+        .match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+    if (!m) return '';
+    let hour = Number(m[1]);
+    const minute = Number(m[2]), second = Number(m[3] || 0);
+    if (hour > 23 || minute > 59 || second > 59 ||
+        (m[4] && (hour < 1 || hour > 12))) return '';
+    if (m[4]) hour = hour % 12 + (m[4].toUpperCase() === 'PM' ? 12 : 0);
+    return [hour, minute, second].map(v => String(v).padStart(2,'0')).join(':');
 }
 
-function testOperationalReadiness(){
-  const cfg=opsConfig_();
-  if(cfg.enabled||!cfg.legacyStopped||!cfg.configured)throw Error("Both legacy dispatchers and operational sending must be stopped; check hook configuration.");
-  rescheduleSheets_();const approved=opsApproved_();
-  if(ScriptApp.getProjectTriggers().some(t=>["processOperationalMessages","processBetaMessages","processLiveTestMessages","processScheduledMessages"].includes(t.getHandlerFunction())))throw Error("Old messaging trigger remains.");
-  Logger.log("V4.1 - AUTOMATIC REGISTRATION READINESS");
-  Logger.log("Sending stopped and hook ready: PASS");
-  Logger.log("Queue and activity structure: PASS");
-  Logger.log("Registered contact/booking pairs: "+approved.size);
-  Logger.log("No dispatcher triggers for current owner: PASS");
-  Logger.log("No messages sent. No spreadsheet data modified.");
+function malaysiaTimestamp(value) {
+    const raw = String(value || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(raw)) {
+        const d = new Date(raw);
+        if (!Number.isFinite(d.getTime()) || d.getUTCMilliseconds() !== 0) return '';
+        return new Date(d.getTime() + 28800000).toISOString().slice(0,19).replace('T',' ');
+    }
+    const local = raw.replace(/\s*(?:MYT|GMT\+0?8(?::00)?|UTC\+0?8(?::00)?)$/i, '');
+    const m = local.match(/^(.+?)[,\sT·]+(\d{1,2}:\d{2}(?::\d{2})?(?:\s*(?:AM|PM))?)$/i);
+    if (!m) return '';
+    const date = reminderDate(m[1].trim());
+    const clock = reminderClock(m[2]);
+    return date && clock ? date + ' ' + clock : '';
 }
 
-function startOperationalDispatcher(){
-  const lock=LockService.getScriptLock();lock.waitLock(30000);
-  try{
-    testOperationalReadiness();
-    const {rows}=rescheduleSheets_();
-    if(rows.slice(1).some(r=>[OPS_SERVICE_ID,"OP-LIVE-V400"].includes(r[2])&&["Scheduled","Processing"].includes(r[16])))
-      throw Error("Unresolved operational records. Review before reactivation.");
-    const t=ScriptApp.newTrigger("processOperationalMessages").timeBased().everyMinutes(1).create();
-    try{PropertiesService.getScriptProperties().setProperty("OPERATIONAL_SENDING_MODE","LIVE");}
-    catch(e){ScriptApp.deleteTrigger(t);throw e;}
-    Logger.log("V4.1 automatic registration pilot enabled. Browser-reported contacts; not independently authenticated.");
-  }finally{lock.releaseLock();}
+function validateReminderTiming(original, serviceDate, pickupTime, date, time) {
+    if (!reminderDate(date) || reminderDate(date) !== date ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+        return 'Choose a valid sending date and time.';
+    }
+    const revised = date + ' ' + time + ':00';
+    if (revised === original) return 'Choose a different sending time.';
+    if (Date.parse(date + 'T' + time + ':00+08:00') <= Date.now())
+        return 'The new sending time must be in the future.';
+    if (serviceDate && date > serviceDate)
+        return 'The reminder cannot be scheduled after the service date.';
+    if (serviceDate && date === serviceDate) {
+        const pickup = reminderClock(pickupTime);
+        if (!pickup) return 'Same-day reminders require a valid pickup time.';
+        if (time + ':00' >= pickup) return 'The reminder must be sent before pickup.';
+    }
+    return '';
 }
 
-function stopOperationalDispatcher(){
-  PropertiesService.getScriptProperties().setProperty("OPERATIONAL_SENDING_MODE","STOPPED");
-  ScriptApp.getProjectTriggers().forEach(t=>{if(t.getHandlerFunction()==="processOperationalMessages")ScriptApp.deleteTrigger(t);});
-  Logger.log("Operational dispatcher stopped. Existing records preserved. Requests already sent cannot be recalled.");
+function showReschedulingPanel(card, record, original, canAct, close, submit) {
+    const panel = el('div','','reschedule-panel');
+    panel.append(el('h3','Reschedule reminder'));
+    addDetail(panel,'Original sending time (MYT)',original);
+    panel.append(el('p',record.status==='Scheduled'?'This changes the sending time of a WhatsApp reminder. The message and recipient stay the same.':'Only the sending time changes. The message and recipient stay the same.','muted'));
+
+    const fields = el('div','','pair timing-fields');
+    const dateLabel = el('label','New sending date (MYT)');
+    const timeLabel = el('label','New sending time (MYT)');
+    const date = el('input','');
+    const time = el('input','');
+    date.type = 'date';
+    time.type = 'time';
+    date.value = original.slice(0,10);
+    time.value = original.slice(11,16);
+    date.min = new Date(Date.now() + 28800000).toISOString().slice(0,10);
+    const serviceDate = reminderDate(record.serviceDate);
+    if (serviceDate) date.max = serviceDate;
+    time.step = '60';
+    dateLabel.append(date);
+    timeLabel.append(time);
+    fields.append(dateLabel,timeLabel);
+    panel.append(fields);
+
+    const hint = el('p','Choose a different sending time.','muted');
+    hint.setAttribute('aria-live','polite');
+    const actions = el('div','','pair');
+    const back = el('button','Go back','secondary');
+    const confirm = el('button','Confirm rescheduling');
+    back.type = confirm.type = 'button';
+    actions.append(back,confirm);
+    panel.append(hint,actions);
+    card.append(panel);
+
+    function validate() {
+        const error = validateReminderTiming(
+            original,serviceDate,record.pickupTime,date.value,time.value
+        );
+        confirm.disabled = !!error || !canAct();
+        hint.textContent = error || ('New sending time: ' + date.value + ' ' + time.value + ' MYT');
+        hint.className = error ? 'muted' : 'success';
+        return !error && canAct();
+    }
+    date.oninput = date.onchange = time.oninput = time.onchange = validate;
+    back.onclick = () => { panel.remove(); close(); };
+    confirm.onclick = async () => {
+        if (!panel.isConnected || !validate()) return;
+        const sendDate = date.value, sendTime = time.value;
+        confirm.disabled = back.disabled = date.disabled = time.disabled = true;
+        confirm.textContent = 'Rescheduling…';
+        await submit({
+            expectedScheduledAt:original,
+            sendDate,
+            sendTime,
+            confirmRescheduling:true
+        });
+    };
+    validate();
 }
+
+function addReminderControls(card, record, recipient, ref, seq) {
+    const appKey = key;
+    const id = record.messageId;
+    const beta = record.status === 'Scheduled';
+    const pair = el('div', '', 'pair');
+    const reschedule = el('button', 'Reschedule', 'secondary');
+    reschedule.type = 'button';
+    const original = malaysiaTimestamp(record.scheduledAt);
+    const canReadOriginal = !!original && original.endsWith(':00');
+    let openAction = '';
+
+    const cancel = el('button',
+        record.status === 'Cancelled' ? 'Cancelled' : 'Cancel',
+        'secondary cancel-action');
+    cancel.type = 'button';
+
+    const currentScope = () =>
+        generation === seq &&
+        recipientContext === recipient &&
+        key === appKey &&
+        !!appKey &&
+        $('bookingRef').textContent === ref &&
+        recipient.bookingRef === ref &&
+        !!recipient.contactId &&
+        !!recipient.phone && !!recipient.staffName && messageIdPattern.test(recipient.staffId) &&
+        !recipient.multiple;
+
+    const canCancel = () =>
+        currentScope() &&
+        card.isConnected &&
+        record.bookingRef === ref &&
+        cancellationEligible(record) &&
+        !pendingReminderActions.has(id);
+
+    function updateButtons() {
+        const disabled = !!openAction || !currentScope() || !cancellationEligible(record) ||
+            pendingReminderActions.has(id);
+        cancel.disabled = disabled;
+        reschedule.disabled = disabled || !canReadOriginal;
+    }
+
+    function closeAction() {
+        openAction = '';
+        updateButtons();
+    }
+
+    updateButtons();
+    pair.append(reschedule, cancel);
+    card.append(pair);
+    if (cancellationEligible(record) && !canReadOriginal) {
+        card.append(el('p','Rescheduling requires a recognised original sending time. Refresh or contact support.','muted'));
+    }
+
+    reschedule.onclick = () => {
+        if (openAction || !canCancel() || !canReadOriginal) return;
+        openAction = 'reschedule';
+        updateButtons();
+        showReschedulingPanel(card,record,original,
+            () => openAction === 'reschedule' && canCancel(),
+            closeAction,
+            async timings => {
+                if (openAction !== 'reschedule' || !canCancel()) return;
+                pendingReminderActions.add(id);
+                cancellationStatus('Rescheduling selected '+(beta?'WhatsApp':'dry-run')+' reminder…','muted');
+                const aborter = new AbortController();
+                const timeout = setTimeout(() => aborter.abort(),45000);
+                try {
+                    const response = await fetch(API,{
+                        method:'POST',
+                        headers:{'Content-Type':'text/plain;charset=UTF-8'},
+                        credentials:'omit',
+                        cache:'no-store',
+                        signal:aborter.signal,
+                        body:JSON.stringify({
+                            action:'rescheduleOperationalMessage',
+                            staffName:recipient.staffName,
+                            staffId:recipient.staffId,
+                            appKey,
+                            messageId:id,
+                            bookingRef:ref,
+                            contactId:String(recipient.contactId),
+                            phoneNumber:recipient.phone,
+                            ...timings
+                        })
+                    });
+                    const result = await response.json();
+                    const expected = timings.sendDate + ' ' + timings.sendTime + ':00';
+                    if (!response.ok || result.success !== true ||
+                        result.messageId !== id || result.status !== (beta?'Scheduled':'Dry Run') ||
+                        result.scheduledAt !== expected) {
+                        throw Error('Rescheduling rejected or outcome unconfirmed');
+                    }
+                    if (currentScope()) {
+                        cancellationStatus(
+                            (result.duplicate ? 'Reminder was already rescheduled.' : 'Reminder rescheduled successfully.') +
+                            ' New sending time: ' + expected + ' MYT.',
+                            'success'
+                        );
+                    }
+                } catch (error) {
+                    if (currentScope()) cancellationStatus(
+                        'Rescheduling rejected or outcome unconfirmed. Review refreshed history before retrying. If history is unavailable, check Message_Queue and Message_Log.',
+                        'error'
+                    );
+                } finally {
+                    clearTimeout(timeout);
+                    pendingReminderActions.delete(id);
+                    if (currentScope()) {
+                        loadHistory('messages');
+                        loadHistory('activity');
+                    }
+                }
+            }
+        );
+    };
+
+    cancel.onclick = () => {
+        if (openAction || !canCancel()) return;
+
+        openAction = 'cancel';
+        updateButtons();
+        const confirmation = el('div', '', 'cancel-confirmation');
+        confirmation.append(
+            el('h3', 'Cancel this reminder?'),
+            el('p', beta?'Cancel this WhatsApp reminder before dispatch. The booking and other services will not change.':'Only this dry-run reminder will be cancelled. The booking and its other services will not change.')
+        );
+        addDetail(confirmation, 'Reminder',
+            record.guestServiceName || record.originalServiceName || 'Service reminder');
+        addDetail(confirmation, 'Service date', record.serviceDate);
+        addDetail(confirmation, 'Requested send time (MYT)', record.scheduledAt);
+
+        const actions = el('div', '', 'pair');
+        const back = el('button', 'Go back', 'secondary');
+        const confirm = el('button', 'Confirm cancellation', 'cancel-confirm');
+        back.type = confirm.type = 'button';
+        actions.append(back, confirm);
+        confirmation.append(actions);
+        card.append(confirmation);
+
+        back.onclick = () => {
+            confirmation.remove();
+            closeAction();
+        };
+
+        confirm.onclick = async () => {
+            if (!confirmation.isConnected || openAction !== 'cancel' || !canCancel()) return;
+
+            pendingReminderActions.add(id);
+            confirm.disabled = back.disabled = true;
+            confirm.textContent = 'Cancelling…';
+            cancellationStatus('Cancelling selected '+(beta?'WhatsApp':'dry-run')+' reminder…', 'muted');
+
+            const aborter = new AbortController();
+            const timeout = setTimeout(() => aborter.abort(), 45000);
+
+            try {
+                const response = await fetch(API, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'text/plain;charset=UTF-8'},
+                    credentials: 'omit',
+                    cache: 'no-store',
+                    signal: aborter.signal,
+                    body: JSON.stringify({
+                        action: 'cancelOperationalMessage',
+                        staffName:recipient.staffName,
+                        staffId:recipient.staffId,
+                        appKey,
+                        messageId: id,
+                        bookingRef: ref,
+                        contactId: String(recipient.contactId),
+                        phoneNumber: recipient.phone,
+                        confirmCancellation: true
+                    })
+                });
+
+                const result = await response.json();
+                if (!response.ok || result.success !== true ||
+                    result.messageId !== id || result.status !== 'Cancelled') {
+                    throw Error('Cancellation rejected or outcome unconfirmed');
+                }
+
+                if (currentScope()) {
+                    cancellationStatus(
+                        result.duplicate
+                            ? 'This reminder was already cancelled.'
+                            : 'Reminder cancelled successfully.',
+                        'success'
+                    );
+                }
+            } catch (error) {
+                if (currentScope()) {
+                    cancellationStatus(
+                        'Cancellation rejected or outcome unconfirmed. Review the refreshed history before retrying. If history is unavailable, check Message_Queue and Message_Log.',
+                        'error'
+                    );
+                }
+            } finally {
+                clearTimeout(timeout);
+                pendingReminderActions.delete(id);
+
+                // Refresh only the same contact and booking; a request may
+                // finish after the agent has switched to another conversation.
+                if (currentScope()) {
+                    loadHistory('messages');
+                    loadHistory('activity');
+                }
+            }
+        };
+    };
+}
+
+function resetHistory(){
+    cancellationStatus('');
+    for(const kind of Object.keys(historyTargets)){
+        historyRequests[kind]?.abort();
+        historyRequests[kind]=null;
+        $(historyTargets[kind]).replaceChildren(el('p','Open this tab to retrieve history.','muted'));
+    }
+}
+async function loadHistory(kind){
+    const target=$(historyTargets[kind]);
+    historyRequests[kind]?.abort();
+    historyRequests[kind]=null;
+    const r=recipientContext, ref=$('bookingRef').textContent;
+    target.replaceChildren();
+    if(!key||!r||!r.phone||r.multiple||!r.contactId||r.bookingRef!==ref||!/^MYL[0-9]+$/.test(ref)){
+        target.append(el('p','History requires a matching Chatlyn booking and contact number.','muted'));return;
+    }
+    const local=new AbortController();historyRequests[kind]=local;
+    const seq=generation;
+    const current=()=>historyRequests[kind]===local&&generation===seq&&recipientContext===r;
+    const timeout=setTimeout(()=>local.abort(),30000);
+    target.append(el('p','Loading history…','muted'));
+    try{
+        const response=await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},credentials:'omit',cache:'no-store',signal:local.signal,body:JSON.stringify({action:kind==='messages'?'getOperationalMessages':'getOperationalActivity',appKey:key,bookingRef:ref,contactId:String(r.contactId),phoneNumber:r.phone})});
+        const result=await response.json();
+        if(!current())return;
+        const records=result[kind];
+        if(!response.ok||result.success!==true||result.bookingRef!==ref||!Array.isArray(records)||result.count!==records.length||records.some(x=>!x||x.bookingRef!==ref||!x.messageId))throw Error('Invalid history response');
+        const ids=records.map(x=>kind==='messages'?x.messageId:x.logId);
+        if(ids.some(x=>!x)||new Set(ids).size!==ids.length)throw Error('Duplicate history records');
+        target.replaceChildren();
+        if(!records.length)target.append(el('p','No matching records found.','muted'));
+        for(const x of records){
+            const card=el('div','','card');
+            card.append(el('h3',kind==='messages'?(x.guestServiceName||x.originalServiceName||'Service reminder'):(x.event||'Activity')));
+            if(kind==='messages'){
+                [['Service date','serviceDate'],['Original service','originalServiceName'],['Recipient','guestName'],['Pick-up','pickupTime'],['Meeting point','meetingPoint'],['Requested send time (MYT)','scheduledAt'],['Created (MYT)','createdAt'],['Status','status'],['Scheduled by','createdBy'],['Delivery attempts','attemptCount'],['Message ID','messageId']].forEach(([l,k])=>addDetail(card,l,x[k]));
+                if(x.status==='Dry Run')card.append(el('p','Dry run only — no message sent.','muted'));
+                if(x.status==='Scheduled')card.append(el('p','Pending dispatch. Use Cancel if the reminder is no longer needed.','muted'));
+                if(x.status==='Sent')card.append(el('p','Accepted by Chatlyn; WhatsApp delivery is not verified here.','muted'));
+                if(x.status==='Review Required')card.append(el('p','Check Chatlyn and the activity log before any retry.','error'));
+                addReminderControls(card, x, r, ref, seq);
+            }else{
+                [['Event time (MYT)','eventTimestamp'],['Template','templateName'],['Requested send time (MYT)','scheduledAt'],['Status','status'],['Performed by','performedBy'],['Message ID','messageId']].forEach(([l,k])=>addDetail(card,l,x[k]));
+                if(['Dry Run Rescheduled','Beta Rescheduled','Message Rescheduled'].includes(x.event) && x.details){
+                    try{
+                        const detail=typeof x.details==='string'?JSON.parse(x.details):x.details;
+                        if(detail && typeof detail.previousScheduledAt==='string' && typeof detail.newScheduledAt==='string'){
+                            addDetail(card,'Previous sending time (MYT)',detail.previousScheduledAt);
+                            addDetail(card,'Revised sending time (MYT)',detail.newScheduledAt);
+                        }
+                    }catch(e){ /* Original audit details remain in Message_Log. */ }
+                }
+            }
+            target.append(card);
+        }
+    }catch(e){if(current())target.replaceChildren(el('p','History unavailable or access denied. Check the selected contact and refresh.','error'));}
+    finally{clearTimeout(timeout);if(current())historyRequests[kind]=null;}
+}
+$('refreshMessages').onclick=()=>loadHistory('messages');
+$('refreshActivity').onclick=()=>loadHistory('activity');
+resetHistory();
+
+clearServices();
+renderRecipient('');
+$('status').textContent='Waiting for Chatlyn context.';
+if(window.parent!==window)window.parent.postMessage({
+    source:'chatlyn-app',event:'ready'
+},ORIGIN);
+</script>
+</body>
+</html>
